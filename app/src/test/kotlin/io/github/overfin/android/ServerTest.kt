@@ -17,7 +17,7 @@ class ServerTest {
     @Test
     fun plainHttpOnlyForAPrivateAddress() {
         assertEquals("http://192.168.1.10", Server.originOf("192.168.1.10"))
-        assertEquals("http://10.0.0.12:8090", Server.originOf("http://10.0.0.12:8090/films"))
+        assertEquals("http://10.1.2.3:8090", Server.originOf("http://10.1.2.3:8090/films"))
         assertEquals("http://172.20.1.1", Server.originOf("http://172.20.1.1"))
         assertEquals("http://100.100.1.2", Server.originOf("100.100.1.2"))
         assertEquals("http://[fd12::1]:8080", Server.originOf("http://[fd12::1]:8080"))
