@@ -121,6 +121,10 @@ class NativePlayer(private val root: FrameLayout, private val web: WebView, priv
                 setMediaItem(item)
                 prepare()
             }
+        // Media3 said it would play while it was being built, before it
+        // was here to report: the page hears it now, as a video that
+        // plays by itself says "play" first.
+        if (autoplay) report("play")
         surface.visibility = View.VISIBLE
         // Around the picture, black, as a video's.
         root.setBackgroundColor(android.graphics.Color.BLACK)
