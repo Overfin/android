@@ -1,16 +1,22 @@
 package io.github.overfin.android
 
 import android.annotation.SuppressLint
+import android.annotation.TargetApi
 import android.app.Activity
+import android.app.PictureInPictureParams
+import android.app.RemoteAction
 import android.content.ActivityNotFoundException
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ActivityInfo
 import android.content.pm.ApplicationInfo
+import android.content.res.Configuration
 import android.graphics.Bitmap
+import android.graphics.drawable.Icon
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.util.Rational
 import android.view.View
 import android.view.ViewGroup
 import android.view.WindowInsets
@@ -41,6 +47,21 @@ class MainActivity : Activity() {
     private var fullscreen: View? = null
     private var leaveFullscreen: WebChromeClient.CustomViewCallback? = null
 
+    // Between onStart and onStop: closing the picture-in-picture window
+    // stops the activity before it says it left the window.
+    private var started = false
+
+    // The picture-in-picture window's settings last given: its shape, and
+    // play or pause.
+    private var pipSet: Pair<Rational?, Boolean>? = null
+
+    // The app's controls act on this page's video (Playback.page).
+    private val control: (String, Long) -> Unit = { what, ms ->
+        // Played from the controls while out of sight: the view runs again.
+        if (what == "play") web.onResume()
+        web.run(PageVideo.command(what, ms))
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         val list = Server.load(this)
@@ -65,6 +86,7 @@ class MainActivity : Activity() {
             }
         }
         web = newWebView()
+        Playback.page = control
         root.addView(web)
         setContentView(root)
         if (savedInstanceState == null || web.restoreState(savedInstanceState) == null) web.loadUrl(origin)
@@ -89,6 +111,7 @@ class MainActivity : Activity() {
         if (named != origin) {
             closeFullscreen()
             keepScreenOn(false)
+            heard("{}")
             origin = named
             forgetHistory = true
             web.loadUrl(origin)
@@ -119,6 +142,7 @@ class MainActivity : Activity() {
         webViewClient = Client()
         webChromeClient = Chrome()
         addJavascriptInterface(ScreenHdr(this@MainActivity), ScreenHdr.NAME)
+        addJavascriptInterface(PageVideo { heard(it) }, PageVideo.NAME)
     }
 
     private inner class Client : WebViewClient() {
@@ -142,7 +166,11 @@ class MainActivity : Activity() {
         override fun onPageFinished(view: WebView, url: String) {
             // Back on the server, however it came back (Back, a script):
             // the lock holds again.
-            if (Server.sameOrigin(url, origin)) away = false
+            if (Server.sameOrigin(url, origin)) {
+                away = false
+                view.run(PageVideo.SCRIPT)
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && isInPictureInPictureMode) view.run(PageVideo.pip(true))
+            }
             if (forgetHistory) view.clearHistory()
             forgetHistory = false
         }
@@ -186,6 +214,74 @@ class MainActivity : Activity() {
 
         // A video waiting to start shows the site's picture, not WebView's grey button.
         override fun getDefaultVideoPoster(): Bitmap = Bitmap.createBitmap(1, 1, Bitmap.Config.ARGB_8888)
+    }
+
+    // What the page's video does (PageVideo): only the server's own pages
+    // are heard.
+    private fun heard(json: String) {
+        if (isDestroyed || Playback.page !== control) return
+        val now = if (json == "{}") null else if (Server.sameOrigin(web.url ?: "", origin)) NowPlaying.parse(json) else return
+        Playback.origin = origin
+        Playback.now = now
+        if (now == null) PlaybackService.end() else PlaybackService.update(this)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) pip(now)
+    }
+
+    // ---- Picture in picture (Android 8 and later) ----
+
+    // Leaving the app while a video plays shrinks it to a window: on
+    // Android 12 and later by itself (auto-enter), before as the person
+    // leaves (onUserLeaveHint).
+    private fun pip(now: NowPlaying?) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
+        val shape = now?.let { shape(it.width, it.height) }
+        val wanted = shape to (now?.playing == true)
+        if (wanted == pipSet) return
+        pipSet = wanted
+        try {
+            setPictureInPictureParams(pipParams(now, shape))
+        } catch (_: IllegalStateException) {
+            // Android wouldn't take them now.
+        }
+    }
+
+    @TargetApi(Build.VERSION_CODES.O)
+    private fun pipParams(now: NowPlaying?, shape: Rational?): PictureInPictureParams {
+        val playing = now?.playing == true
+        val builder = PictureInPictureParams.Builder()
+            .setAspectRatio(shape)
+            .setActions(listOf(
+                remote(R.drawable.ic_back, R.string.back_10, PlaybackService.ACTION_BACK),
+                if (playing) remote(R.drawable.ic_pause, R.string.pause, PlaybackService.ACTION_TOGGLE)
+                else remote(R.drawable.ic_play, R.string.play, PlaybackService.ACTION_TOGGLE),
+                remote(R.drawable.ic_forward, R.string.forward_10, PlaybackService.ACTION_FORWARD),
+            ))
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) builder.setAutoEnterEnabled(playing)
+        return builder.build()
+    }
+
+    @TargetApi(Build.VERSION_CODES.O)
+    private fun remote(icon: Int, label: Int, what: String): RemoteAction =
+        RemoteAction(Icon.createWithResource(this, icon), getString(label), getString(label), PlaybackService.pending(this, what))
+
+    override fun onUserLeaveHint() {
+        super.onUserLeaveHint()
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O || Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) return
+        val now = Playback.now ?: return
+        if (!now.playing || Playback.page !== control) return
+        try {
+            enterPictureInPictureMode(pipParams(now, shape(now.width, now.height)))
+        } catch (_: IllegalStateException) {
+            // Turned off for the app in Android's settings.
+        }
+    }
+
+    override fun onPictureInPictureModeChanged(isInPictureInPictureMode: Boolean, newConfig: Configuration) {
+        super.onPictureInPictureModeChanged(isInPictureInPictureMode, newConfig)
+        if (!::web.isInitialized) return
+        web.run(PageVideo.pip(isInPictureInPictureMode))
+        // The window closed (not opened back into the app): the video stops.
+        if (!isInPictureInPictureMode && !started) control("pause", 0)
     }
 
     private fun closeFullscreen() {
@@ -239,10 +335,21 @@ class MainActivity : Activity() {
         if (::web.isInitialized) web.saveState(outState)
     }
 
+    override fun onStart() {
+        super.onStart()
+        started = true
+    }
+
+    override fun onStop() {
+        started = false
+        super.onStop()
+    }
+
     override fun onPause() {
         super.onPause()
         if (!::web.isInitialized) return
-        web.onPause()
+        // A video playing goes on out of sight, or in its small window.
+        if (Playback.now?.playing != true && !isInPictureInPictureMode) web.onPause()
         CookieManager.getInstance().flush()
     }
 
@@ -259,6 +366,11 @@ class MainActivity : Activity() {
     }
 
     override fun onDestroy() {
+        if (Playback.page === control) {
+            Playback.page = null
+            Playback.now = null
+            PlaybackService.end()
+        }
         if (::web.isInitialized) web.destroy()
         super.onDestroy()
     }
@@ -269,6 +381,17 @@ class MainActivity : Activity() {
 
         /** EXTRA_CONNECTED says the person has just added the server. */
         const val EXTRA_CONNECTED = "connected"
+
+        /** shape is the picture-in-picture window's for a video so wide and high: Android's limits kept; null without a size. */
+        fun shape(width: Int, height: Int): Rational? {
+            if (width <= 0 || height <= 0) return null
+            val ratio = width.toDouble() / height
+            return when {
+                ratio > 2.39 -> Rational(239, 100)
+                ratio < 1 / 2.39 -> Rational(100, 239)
+                else -> Rational(width, height)
+            }
+        }
 
         fun intent(context: Context, origin: String): Intent =
             Intent(context, MainActivity::class.java).putExtra(EXTRA_SERVER, origin).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)

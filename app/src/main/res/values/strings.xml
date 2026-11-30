@@ -15,4 +15,9 @@
     <string name="remove_question">Remove %1$s?</string>
     <string name="remove_details">This server\'s sign-in and data will be erased from this device. The account itself stays.</string>
     <string name="icon_removed">This server was removed from the app.</string>
+    <string name="playback">Playback</string>
+    <string name="play">Play</string>
+    <string name="pause">Pause</string>
+    <string name="back_10">Back 10 s</string>
+    <string name="forward_10">Forward 10 s</string>
 </resources>

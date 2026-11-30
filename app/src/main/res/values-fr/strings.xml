@@ -14,4 +14,9 @@
     <string name="remove_question">Retirer %1$s ?</string>
     <string name="remove_details">La session et les données de ce serveur seront effacées de cet appareil. Le compte reste intact.</string>
     <string name="icon_removed">Ce serveur a été retiré de l\'application.</string>
+    <string name="playback">Lecture</string>
+    <string name="play">Lire</string>
+    <string name="pause">Pause</string>
+    <string name="back_10">Reculer de 10 s</string>
+    <string name="forward_10">Avancer de 10 s</string>
 </resources>

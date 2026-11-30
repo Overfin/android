@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Overfin's mark in one colour, for the status bar: Android draws it
+     from its shape alone. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="64"
+    android:viewportHeight="64">
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:fillType="evenOdd"
+        android:pathData="M11 9H53A5 5 0 0 1 58 14V24.5A7.5 7.5 0 0 0 58 39.5V50A5 5 0 0 1 53 55H11A5 5 0 0 1 6 50V39.5A7.5 7.5 0 0 0 6 24.5V14A5 5 0 0 1 11 9ZM14.5 32A11.5 11.5 0 1 0 37.5 32A11.5 11.5 0 1 0 14.5 32ZM20.5 32A5.5 5.5 0 1 0 31.5 32A5.5 5.5 0 1 0 20.5 32ZM45.5 12.5H48.5V16.7H45.5ZM45.5 21.2H48.5V25.4H45.5ZM45.5 29.9H48.5V34.1H45.5ZM45.5 38.6H48.5V42.8H45.5ZM45.5 47.3H48.5V51.5H45.5Z" />
+</vector>
