@@ -124,7 +124,14 @@ class MainActivity : Activity() {
     }
 
     @SuppressLint("SetJavaScriptEnabled")
-    private fun newWebView() = WebView(this).apply {
+    private fun newWebView() = object : WebView(this) {
+        // Out of sight (the screen off, another app), WebView says its page
+        // is hidden and the page's video stops, and won't play again: while
+        // a video is there, the page is told it's still in view.
+        override fun onWindowVisibilityChanged(visibility: Int) {
+            super.onWindowVisibilityChanged(if (Playback.now != null && Playback.page === control) VISIBLE else visibility)
+        }
+    }.apply {
         setBackgroundColor(getColor(R.color.page))
         // The site draws its own scrollbar over the page: Android's would
         // make two.
