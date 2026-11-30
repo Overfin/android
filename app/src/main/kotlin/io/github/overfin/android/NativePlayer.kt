@@ -1,0 +1,267 @@
+package io.github.overfin.android
+
+import android.os.Handler
+import android.os.Looper
+import android.view.Gravity
+import android.view.SurfaceView
+import android.view.View
+import android.webkit.CookieManager
+import android.webkit.JavascriptInterface
+import android.webkit.WebView
+import android.widget.FrameLayout
+import androidx.annotation.OptIn
+import androidx.media3.common.AudioAttributes
+import androidx.media3.common.C
+import androidx.media3.common.MediaItem
+import androidx.media3.common.MimeTypes
+import androidx.media3.common.PlaybackException
+import androidx.media3.common.Player
+import androidx.media3.common.TrackSelectionOverride
+import androidx.media3.common.Tracks
+import androidx.media3.common.VideoSize
+import androidx.media3.common.util.UnstableApi
+import androidx.media3.datasource.DefaultHttpDataSource
+import androidx.media3.exoplayer.DefaultRenderersFactory
+import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import org.json.JSONArray
+import org.json.JSONObject
+
+// The app's own player. The site's player page stays the site's (its
+// controls, subtitles and menus, drawn by the WebView); the video plays
+// here, on a surface under the WebView, with Android's decoders through
+// Media3. The page reaches it as OverfinNative (Bridge), through the
+// SDK's <overfin-video>, which stands in for <video>; the player tells
+// the page what happens as a video element's events
+// (window.__overfinNative).
+@OptIn(UnstableApi::class)
+class NativePlayer(private val root: FrameLayout, private val web: WebView, private val origin: () -> String) {
+    private val main = Handler(Looper.getMainLooper())
+    private val surface = SurfaceView(root.context).apply { visibility = View.GONE }
+    private var player: ExoPlayer? = null
+    private var size: VideoSize? = null
+
+    // What the page was last told, and what it waits for.
+    private var loadedMetadata = false
+    private var seeking = false
+
+    private val tick = object : Runnable {
+        override fun run() {
+            val p = player ?: return
+            report("timeupdate")
+            if (p.isPlaying) main.postDelayed(this, TICK)
+        }
+    }
+
+    init {
+        root.addView(surface, 0, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT, Gravity.CENTER))
+        // The window changed (the screen turned, picture in picture): the
+        // picture fits again.
+        root.addOnLayoutChangeListener { _, l, t, r, b, ol, ot, or, ob ->
+            if (r - l != or - ol || b - t != ob - ot) size?.let { s -> root.post { fit(s) } }
+        }
+    }
+
+    /** bridge is what the page calls (OverfinNative). */
+    val bridge = Bridge()
+
+    inner class Bridge {
+        @JavascriptInterface
+        fun canPlay(type: String): String = Codecs.canPlay(root.context.applicationContext, type)
+
+        @JavascriptInterface
+        fun load(url: String, autoplay: Boolean) = main.post { this@NativePlayer.load(url, autoplay) }
+
+        @JavascriptInterface
+        fun play() = main.post { player?.play() }
+
+        @JavascriptInterface
+        fun pause() = main.post { player?.pause() }
+
+        @JavascriptInterface
+        fun seek(ms: Double) = main.post { seekTo(ms.toLong()) }
+
+        @JavascriptInterface
+        fun volume(v: Double) = main.post { player?.volume = v.toFloat().coerceIn(0f, 1f) }
+
+        @JavascriptInterface
+        fun audioTrack(index: Int) = main.post { chooseAudio(index) }
+
+        @JavascriptInterface
+        fun stop() = main.post { this@NativePlayer.stop() }
+    }
+
+    /** playing says whether a video is loaded here. */
+    val active: Boolean get() = player != null
+
+    // Only the server's own streams, asked by its own pages: the
+    // person's sign-in goes nowhere else.
+    private fun load(url: String, autoplay: Boolean) {
+        val server = origin()
+        if (!Server.sameOrigin(url, server) || !Server.sameOrigin(web.url ?: "", server)) return
+        stop()
+        val cookie = CookieManager.getInstance().getCookie(url)
+        val http = DefaultHttpDataSource.Factory()
+            .setAllowCrossProtocolRedirects(false)
+            .setDefaultRequestProperties(if (cookie != null) mapOf("Cookie" to cookie) else emptyMap())
+        val item = MediaItem.Builder().setUri(url).apply {
+            if (url.substringBefore('?').endsWith(".m3u8")) setMimeType(MimeTypes.APPLICATION_M3U8)
+        }.build()
+        val context = root.context
+        loadedMetadata = false
+        seeking = false
+        player = ExoPlayer.Builder(context, DefaultRenderersFactory(context).setEnableDecoderFallback(true))
+            .setMediaSourceFactory(DefaultMediaSourceFactory(context).setDataSourceFactory(http))
+            .setAudioAttributes(AudioAttributes.Builder().setUsage(C.USAGE_MEDIA).setContentType(C.AUDIO_CONTENT_TYPE_MOVIE).build(), true)
+            .setHandleAudioBecomingNoisy(true)
+            .build().apply {
+                setVideoSurfaceView(surface)
+                addListener(Listener())
+                playWhenReady = autoplay
+                setMediaItem(item)
+                prepare()
+            }
+        surface.visibility = View.VISIBLE
+        web.setBackgroundColor(0)
+    }
+
+    fun stop() {
+        main.removeCallbacks(tick)
+        player?.release()
+        player = null
+        size = null
+        surface.visibility = View.GONE
+        web.setBackgroundColor(web.context.getColor(R.color.page))
+    }
+
+    private fun seekTo(ms: Long) {
+        val p = player ?: return
+        seeking = true
+        p.seekTo(ms.coerceAtLeast(0))
+    }
+
+    // A file's audio tracks, in the file's order: the index-th plays.
+    private fun chooseAudio(index: Int) {
+        val p = player ?: return
+        val groups = p.currentTracks.groups.filter { it.type == C.TRACK_TYPE_AUDIO }
+        val group = groups.getOrNull(index) ?: return
+        p.trackSelectionParameters = p.trackSelectionParameters.buildUpon()
+            .setOverrideForType(TrackSelectionOverride(group.mediaTrackGroup, 0))
+            .build()
+    }
+
+    private inner class Listener : Player.Listener {
+        override fun onPlaybackStateChanged(state: Int) {
+            when (state) {
+                Player.STATE_BUFFERING -> report("waiting")
+                Player.STATE_READY -> {
+                    val events = mutableListOf<String>()
+                    if (!loadedMetadata) {
+                        loadedMetadata = true
+                        events += listOf("loadedmetadata", "durationchange", "loadeddata")
+                    }
+                    if (seeking) {
+                        seeking = false
+                        events += listOf("seeked", "timeupdate")
+                    }
+                    events += listOf("canplay", "canplaythrough")
+                    report(*events.toTypedArray())
+                }
+                Player.STATE_ENDED -> report("timeupdate", "pause", "ended")
+            }
+        }
+
+        override fun onPositionDiscontinuity(old: Player.PositionInfo, new: Player.PositionInfo, reason: Int) {
+            // A seek within what's loaded: no buffering in between.
+            if (reason == Player.DISCONTINUITY_REASON_SEEK && seeking && player?.playbackState == Player.STATE_READY) {
+                seeking = false
+                report("seeked", "timeupdate")
+            }
+        }
+
+        override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
+            report(if (playWhenReady) "play" else "pause")
+        }
+
+        override fun onIsPlayingChanged(isPlaying: Boolean) {
+            main.removeCallbacks(tick)
+            if (isPlaying) {
+                report("playing")
+                main.postDelayed(tick, TICK)
+            }
+        }
+
+        override fun onVideoSizeChanged(videoSize: VideoSize) {
+            fit(videoSize)
+            report("resize")
+        }
+
+        override fun onTracksChanged(tracks: Tracks) = report()
+
+        override fun onPlayerError(error: PlaybackException) {
+            report("error")
+        }
+    }
+
+    // report tells the page the player's state, then the events.
+    private fun report(vararg events: String) {
+        val p = player ?: return
+        val audio = p.currentTracks.groups.filter { it.type == C.TRACK_TYPE_AUDIO }
+        val duration = p.duration
+        val state = JSONObject()
+            .put("time", p.currentPosition)
+            .put("duration", if (duration == C.TIME_UNSET) 0 else duration)
+            .put("paused", !p.playWhenReady || p.playbackState == Player.STATE_ENDED)
+            .put("ended", p.playbackState == Player.STATE_ENDED)
+            .put("ready", if (p.playbackState == Player.STATE_READY) 4 else if (loadedMetadata) 1 else 0)
+            .put("seeking", seeking)
+            .put("width", p.videoSize.width)
+            .put("height", p.videoSize.height)
+            .put("buffered", p.bufferedPosition)
+            .put("audio", audio.size)
+            .put("audioOn", audio.indexOfFirst { it.isSelected })
+            .put("decodedAudio", p.audioDecoderCounters?.renderedOutputBufferCount ?: 0)
+            .put("error", errorCode(p.playerError))
+        val json = JSONObject().put("state", state).put("events", JSONArray(events.toList()))
+        web.evaluateJavascript("window.__overfinNative && window.__overfinNative($json);", null)
+    }
+
+    // A media element's error codes: 2 network, 3 decoding, 4 not supported.
+    private fun errorCode(error: PlaybackException?): Int = when (error?.errorCode) {
+        null -> 0
+        in 2000..2999 -> 2
+        in 4000..4999 -> if (error.errorCode == PlaybackException.ERROR_CODE_DECODING_FORMAT_UNSUPPORTED) 4 else 3
+        in 3000..3999 -> 4
+        else -> 3
+    }
+
+    private fun fit(videoSize: VideoSize) {
+        size = videoSize
+        if (videoSize.width == 0 || videoSize.height == 0 || root.width == 0 || root.height == 0) return
+        val w0 = root.width - root.paddingLeft - root.paddingRight
+        val h0 = root.height - root.paddingTop - root.paddingBottom
+        val ratio = videoSize.width * videoSize.pixelWidthHeightRatio / videoSize.height
+        val (w, h) = if (w0 / ratio <= h0) w0 to (w0 / ratio).toInt() else (h0 * ratio).toInt() to h0
+        surface.layoutParams = FrameLayout.LayoutParams(w, h, Gravity.CENTER)
+    }
+
+    companion object {
+        /** NAME is what the page calls it. */
+        const val NAME = "OverfinNative"
+
+        // How often the page hears the time while playing, as a video's timeupdate.
+        private const val TICK = 250L
+
+        // The site's full screen goes to the app (OverfinFullscreen): the
+        // WebView's own draws the page in a view of its own, over
+        // everything, which hides the picture underneath.
+        const val FULLSCREEN = """(() => {
+  if (window.__appFullscreen) return;
+  let on = false;
+  Object.defineProperty(Document.prototype, 'fullscreenElement', { configurable: true, get() { return on ? document.documentElement : null; } });
+  Element.prototype.requestFullscreen = function () { OverfinFullscreen.set(true); return Promise.resolve(); };
+  Document.prototype.exitFullscreen = function () { OverfinFullscreen.set(false); return Promise.resolve(); };
+  window.__appFullscreen = (v) => { if (on === v) return; on = v; document.dispatchEvent(new Event('fullscreenchange')); };
+})();"""
+    }
+}

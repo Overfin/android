@@ -30,7 +30,7 @@ class PageVideo(private val heard: (String) -> Unit) {
         // which come without events. An empty report: no video.
         const val SCRIPT = """(() => {
   if (window.__overfinVideo) return;
-  const video = () => document.querySelector('video');
+  const video = () => document.querySelector('video, overfin-video');
   let last = '';
   const send = () => {
     const v = video();

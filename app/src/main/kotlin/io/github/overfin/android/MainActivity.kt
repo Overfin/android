@@ -39,6 +39,13 @@ import android.window.OnBackInvokedDispatcher
 class MainActivity : Activity() {
     private lateinit var origin: String
     private lateinit var web: WebView
+    private lateinit var root: FrameLayout
+
+    // The app's own player, under the page (NativePlayer).
+    private lateinit var native: NativePlayer
+
+    // The site's full screen, done by the app (NativePlayer.FULLSCREEN).
+    private var appFullscreen = false
 
     // A server was just switched to: back mustn't lead to the previous one.
     private var forgetHistory = false
@@ -76,18 +83,23 @@ class MainActivity : Activity() {
         origin = target
         Server.store(this, list.opened(target))
         if (applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE != 0) WebView.setWebContentsDebuggingEnabled(true)
-        val root = FrameLayout(this)
+        root = FrameLayout(this)
         // On recent Android the app draws under the system bars: keep the site clear of them.
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             root.setOnApplyWindowInsetsListener { view, insets ->
                 val bars = insets.getInsets(WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout() or WindowInsets.Type.ime())
-                view.setPadding(bars.left, bars.top, bars.right, bars.bottom)
+                // Full screen: the picture takes the whole screen, the cutout's edge too.
+                if (appFullscreen) view.setPadding(0, 0, 0, 0)
+                else view.setPadding(bars.left, bars.top, bars.right, bars.bottom)
                 insets
             }
         }
         web = newWebView()
         Playback.page = control
         root.addView(web)
+        native = NativePlayer(root, web) { origin }
+        web.addJavascriptInterface(native.bridge, NativePlayer.NAME)
+        web.addJavascriptInterface(AppFullscreen(), "OverfinFullscreen")
         setContentView(root)
         if (savedInstanceState == null || web.restoreState(savedInstanceState) == null) web.loadUrl(origin)
         if (savedInstanceState == null) offerIcon(intent)
@@ -112,6 +124,8 @@ class MainActivity : Activity() {
             closeFullscreen()
             keepScreenOn(false)
             heard("{}")
+            native.stop()
+            setAppFullscreen(false)
             origin = named
             forgetHistory = true
             web.loadUrl(origin)
@@ -176,6 +190,7 @@ class MainActivity : Activity() {
             if (Server.sameOrigin(url, origin)) {
                 away = false
                 view.run(PageVideo.SCRIPT)
+                view.run(NativePlayer.FULLSCREEN)
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && isInPictureInPictureMode) view.run(PageVideo.pip(true))
             }
             if (forgetHistory) view.clearHistory()
@@ -291,6 +306,30 @@ class MainActivity : Activity() {
         if (!isInPictureInPictureMode && !started) control("pause", 0)
     }
 
+    private inner class AppFullscreen {
+        @android.webkit.JavascriptInterface
+        fun set(on: Boolean) {
+            runOnUiThread { setAppFullscreen(on) }
+        }
+    }
+
+    // Full screen: no system bars, the screen turned to the video, the
+    // cutout's edge used; the page is told (fullscreenchange).
+    private fun setAppFullscreen(on: Boolean) {
+        if (isDestroyed || on == appFullscreen) return
+        appFullscreen = on
+        showSystemBars(!on)
+        requestedOrientation = if (on) ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE else ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            window.attributes = window.attributes.apply {
+                layoutInDisplayCutoutMode = if (on) WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+                else WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_DEFAULT
+            }
+        }
+        root.requestApplyInsets()
+        web.run("window.__appFullscreen && window.__appFullscreen($on);")
+    }
+
     private fun closeFullscreen() {
         val view = fullscreen ?: return
         (window.decorView as ViewGroup).removeView(view)
@@ -328,6 +367,7 @@ class MainActivity : Activity() {
     private fun goBack() {
         when {
             fullscreen != null -> closeFullscreen()
+            appFullscreen -> setAppFullscreen(false)
             web.canGoBack() -> web.goBack()
             else -> finish()
         }
@@ -378,6 +418,7 @@ class MainActivity : Activity() {
             Playback.now = null
             PlaybackService.end()
         }
+        if (::native.isInitialized) native.stop()
         if (::web.isInitialized) web.destroy()
         super.onDestroy()
     }
