@@ -122,6 +122,8 @@ class NativePlayer(private val root: FrameLayout, private val web: WebView, priv
                 prepare()
             }
         surface.visibility = View.VISIBLE
+        // Around the picture, black, as a video's.
+        root.setBackgroundColor(android.graphics.Color.BLACK)
         web.setBackgroundColor(0)
     }
 
@@ -131,6 +133,7 @@ class NativePlayer(private val root: FrameLayout, private val web: WebView, priv
         player = null
         size = null
         surface.visibility = View.GONE
+        root.background = null
         web.setBackgroundColor(web.context.getColor(R.color.page))
     }
 
