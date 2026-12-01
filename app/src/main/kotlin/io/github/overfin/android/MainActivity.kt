@@ -98,7 +98,7 @@ class MainActivity : Activity() {
         web = newWebView()
         Playback.page = control
         root.addView(web)
-        native = NativePlayer(root, web, { origin }) { playing(it) }
+        native = NativePlayer(root, web, { origin }, { playing(it) }) { enterPip() }
         web.addJavascriptInterface(native.bridge, NativePlayer.NAME)
         web.addJavascriptInterface(AppFullscreen(), "OverfinFullscreen")
         setContentView(root)
@@ -241,9 +241,19 @@ class MainActivity : Activity() {
 
     // ---- Picture in picture (Android 8 and later) ----
 
-    // Leaving the app while a video plays shrinks it to a window: on
-    // Android 12 and later by itself (auto-enter), before as the person
-    // leaves (onUserLeaveHint).
+    // The video in a small window, when the player's button asks for it
+    // (never by itself when leaving the app: that pauses, onStop).
+    private fun enterPip() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
+        val now = Playback.now ?: return
+        try {
+            enterPictureInPictureMode(pipParams(now, shape(now.width, now.height)))
+        } catch (_: IllegalStateException) {
+            // Turned off for the app in Android's settings.
+        }
+    }
+
+    // The window's settings (its shape, its buttons), kept up to date.
     private fun pip(now: NowPlaying?) {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
         val shape = now?.let { shape(it.width, it.height) }
@@ -268,25 +278,12 @@ class MainActivity : Activity() {
                 else remote(R.drawable.ic_play, R.string.play, PlaybackService.ACTION_TOGGLE),
                 remote(R.drawable.ic_forward, R.string.forward_10, PlaybackService.ACTION_FORWARD),
             ))
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) builder.setAutoEnterEnabled(playing)
         return builder.build()
     }
 
     @TargetApi(Build.VERSION_CODES.O)
     private fun remote(icon: Int, label: Int, what: String): RemoteAction =
         RemoteAction(Icon.createWithResource(this, icon), getString(label), getString(label), PlaybackService.pending(this, what))
-
-    override fun onUserLeaveHint() {
-        super.onUserLeaveHint()
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O || Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) return
-        val now = Playback.now ?: return
-        if (!now.playing || Playback.page !== control) return
-        try {
-            enterPictureInPictureMode(pipParams(now, shape(now.width, now.height)))
-        } catch (_: IllegalStateException) {
-            // Turned off for the app in Android's settings.
-        }
-    }
 
     override fun onPictureInPictureModeChanged(isInPictureInPictureMode: Boolean, newConfig: Configuration) {
         super.onPictureInPictureModeChanged(isInPictureInPictureMode, newConfig)

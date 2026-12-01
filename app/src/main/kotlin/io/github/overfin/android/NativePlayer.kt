@@ -42,6 +42,8 @@ class NativePlayer(
     private val origin: () -> String,
     // What plays, as the app's controls show it (null: nothing).
     private val onState: (NowPlaying?) -> Unit,
+    // The page asks for the picture-in-picture window (the player's button).
+    private val onPip: () -> Unit,
 ) {
     private val main = Handler(Looper.getMainLooper())
     private val surface = SurfaceView(root.context).apply { visibility = View.GONE }
@@ -105,6 +107,9 @@ class NativePlayer(
 
         @JavascriptInterface
         fun stop() = main.post { this@NativePlayer.stop() }
+
+        @JavascriptInterface
+        fun pip() = main.post { if (player != null) onPip() }
 
         // The page's Media Session (title, series and episode, picture), as
         // JSON: what the notification and the lock screen show.
