@@ -48,9 +48,10 @@ object Playback {
 
 // While a video plays, the device's controls for it: a media session
 // (the lock screen, headphones, Bluetooth, Android's media controls) and
-// its notification. Running in the foreground also keeps the app on when
-// it leaves the screen, so the video goes on. Paused, it steps back: the
-// notification can be swiped away, and after a while it ends by itself.
+// its notification. Running in the foreground keeps the app on while its
+// picture-in-picture window plays (out of sight otherwise, the video
+// pauses: MainActivity). Paused, it steps back: the notification can be
+// swiped away, and after a while it ends by itself.
 class PlaybackService : Service() {
     private lateinit var session: MediaSession
     private val main = Handler(Looper.getMainLooper())

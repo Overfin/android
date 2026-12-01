@@ -64,7 +64,11 @@ class MainActivity : Activity() {
 
     // The app's controls (the notification, headphones, picture in
     // picture) act on its player (Playback.page).
-    private val control: (String, Long) -> Unit = { what, ms -> native.command(what, ms) }
+    // Out of sight (the screen locked, another app), nothing plays: only
+    // the picture-in-picture window keeps a video going.
+    private val control: (String, Long) -> Unit = { what, ms ->
+        if (what != "play" || started || isInPictureInPictureMode) native.command(what, ms)
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -375,6 +379,9 @@ class MainActivity : Activity() {
 
     override fun onStop() {
         started = false
+        // Out of sight without a picture-in-picture window (the screen
+        // locked, another app): the video pauses.
+        if (::native.isInitialized && !isInPictureInPictureMode && !isChangingConfigurations) native.command("pause", 0)
         super.onStop()
     }
 
