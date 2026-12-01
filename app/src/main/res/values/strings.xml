@@ -20,4 +20,5 @@
     <string name="pause">Pause</string>
     <string name="back_10">Back 10 s</string>
     <string name="forward_10">Forward 10 s</string>
+    <string name="licenses">Licenses</string>
 </resources>

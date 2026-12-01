@@ -19,6 +19,7 @@ class ServersActivity : Activity() {
         setContentView(R.layout.activity_servers)
         rows = findViewById(R.id.rows)
         findViewById<Button>(R.id.add).setOnClickListener { startActivity(Intent(this, ConnectActivity::class.java)) }
+        findViewById<Button>(R.id.licenses).setOnClickListener { startActivity(Intent(this, LicensesActivity::class.java)) }
         if (intent.getBooleanExtra(EXTRA_UNREACHABLE, false)) {
             findViewById<TextView>(R.id.error).apply {
                 setText(R.string.error_unreachable)

@@ -19,4 +19,5 @@
     <string name="pause">Pause</string>
     <string name="back_10">Reculer de 10 s</string>
     <string name="forward_10">Avancer de 10 s</string>
+    <string name="licenses">Licences</string>
 </resources>

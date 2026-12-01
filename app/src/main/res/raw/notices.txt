@@ -1,0 +1,12 @@
+Overfin for Android
+MIT License. Source: https://github.com/Overfin/android
+
+It includes:
+
+FFmpeg (audio decoders: AC3, E-AC3, DTS, TrueHD/MLP, MP2)
+Copyright the FFmpeg developers. https://ffmpeg.org
+Licensed under the GNU Lesser General Public License, version 2.1 or later (its text follows). Unmodified, from FFmpeg's release/6.0 branch (commit 573f2b8), built as a shared library (libffmpegJNI.so) by tools/build-ffmpeg.sh in the app's source: you may rebuild it, change it, and replace it in the app. FFmpeg's source: https://git.ffmpeg.org/ffmpeg.git
+
+AndroidX Media3 (the video player, and its FFmpeg module)
+Copyright The Android Open Source Project.
+Licensed under the Apache License, Version 2.0 (its text follows). Source: https://github.com/androidx/media (1.11.1)

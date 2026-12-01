@@ -47,6 +47,10 @@
             android:name=".ServersActivity"
             android:exported="true" />
 
+        <activity
+            android:name=".LicensesActivity"
+            android:exported="false" />
+
         <!-- Android clears the task of what a home screen icon starts: this
              one has its own, so the site's page survives tapping its icon. -->
         <activity

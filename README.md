@@ -30,6 +30,19 @@ Password managers fill the sign-in when they're Android's autofill service
 (Settings, Passwords and autofill): a browser's own saved passwords don't
 reach apps.
 
+## Third-party software
+
+The app includes [AndroidX Media3](https://github.com/androidx/media) 1.11.1
+(Apache License 2.0) as its video player, and FFmpeg's audio decoders (AC3,
+E-AC3, DTS, TrueHD/MLP, MP2) through Media3's FFmpeg module, so that sound
+a phone doesn't decode plays as it is. [FFmpeg](https://ffmpeg.org) is
+licensed under the GNU Lesser General Public License 2.1 or later; it's
+unmodified (release/6.0, commit 573f2b8) and built as a shared library,
+`libffmpegJNI.so`, which can be rebuilt and replaced:
+`tools/build-ffmpeg.sh` builds `app/libs/media3-decoder-ffmpeg-1.11.1.aar`
+from Media3's and FFmpeg's sources (Android NDK r28c). The app shows these
+notices and the licenses' texts under Servers, Licenses.
+
 ## Build
 
 With JDK 21 and the Android SDK (`ANDROID_HOME`, or `sdk.dir` in
