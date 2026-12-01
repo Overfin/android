@@ -70,7 +70,7 @@ class NativePlayer(private val root: FrameLayout, private val web: WebView, priv
         fun canPlay(type: String): String = Codecs.canPlay(root.context.applicationContext, type)
 
         @JavascriptInterface
-        fun load(url: String, autoplay: Boolean) = main.post { this@NativePlayer.load(url, autoplay) }
+        fun load(url: String, autoplay: Boolean, startMs: Double) = main.post { this@NativePlayer.load(url, autoplay, startMs.toLong()) }
 
         @JavascriptInterface
         fun play() = main.post { player?.play() }
@@ -96,13 +96,19 @@ class NativePlayer(private val root: FrameLayout, private val web: WebView, priv
 
     // Only the server's own streams, asked by its own pages: the
     // person's sign-in goes nowhere else.
-    private fun load(url: String, autoplay: Boolean) {
+    // startMs: where it starts (a resumed film): loaded from there, not
+    // from 0 (a conversion asked at 0, then at the place, restarts the
+    // server's twice).
+    private fun load(url: String, autoplay: Boolean, startMs: Long) {
         val server = origin()
         if (!Server.sameOrigin(url, server) || !Server.sameOrigin(web.url ?: "", server)) return
         stop()
         val cookie = CookieManager.getInstance().getCookie(url)
+        // A conversion just started takes a few seconds to make its next
+        // segment: the server's answer is waited for longer than Media3's 8 s.
         val http = DefaultHttpDataSource.Factory()
             .setAllowCrossProtocolRedirects(false)
+            .setReadTimeoutMs(SEGMENT_WAIT)
             .setDefaultRequestProperties(if (cookie != null) mapOf("Cookie" to cookie) else emptyMap())
         val item = MediaItem.Builder().setUri(url).apply {
             if (url.substringBefore('?').endsWith(".m3u8")) setMimeType(MimeTypes.APPLICATION_M3U8)
@@ -118,7 +124,7 @@ class NativePlayer(private val root: FrameLayout, private val web: WebView, priv
                 setVideoSurfaceView(surface)
                 addListener(Listener())
                 playWhenReady = autoplay
-                setMediaItem(item)
+                setMediaItem(item, startMs.coerceAtLeast(0))
                 prepare()
             }
         // Media3 said it would play while it was being built, before it
@@ -258,6 +264,9 @@ class NativePlayer(private val root: FrameLayout, private val web: WebView, priv
 
         // How often the page hears the time while playing, as a video's timeupdate.
         private const val TICK = 250L
+
+        // How long a segment's answer is waited for.
+        private const val SEGMENT_WAIT = 30_000
 
         // The site's full screen goes to the app (OverfinFullscreen): the
         // WebView's own draws the page in a view of its own, over
