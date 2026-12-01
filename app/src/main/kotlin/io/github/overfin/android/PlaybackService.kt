@@ -28,17 +28,17 @@ import java.net.URL
 import kotlin.concurrent.thread
 
 /**
- * Playback is what the site's player plays, for the app's controls: the
- * page's latest report, and how to reach the page (set by the activity
+ * Playback is what the app's player plays, for its controls: the latest
+ * state (NativePlayer), and how to reach the player (set by the activity
  * showing it).
  */
 object Playback {
     var now: NowPlaying? = null
 
-    /** origin is the server whose page plays. */
+    /** origin is the server whose title plays. */
     var origin: String? = null
 
-    /** page has the page's video do something (PageVideo.command). */
+    /** page has the player do something (NativePlayer.command). */
     var page: ((String, Long) -> Unit)? = null
 
     fun command(what: String, ms: Long = 0) {
@@ -105,7 +105,7 @@ class PlaybackService : Service() {
         return START_NOT_STICKY
     }
 
-    // The app swiped away: its page is gone with it.
+    // The app swiped away: its player is gone with it.
     override fun onTaskRemoved(rootIntent: Intent?) = end()
 
     override fun onDestroy() {
@@ -251,7 +251,7 @@ class PlaybackService : Service() {
 
         private var running: PlaybackService? = null
 
-        /** update shows the page's latest report (Playback.now), starting the controls when a video starts. */
+        /** update shows the player's latest state (Playback.now), starting the controls when a video starts. */
         fun update(context: Context) {
             val service = running
             if (service != null) {
@@ -264,7 +264,7 @@ class PlaybackService : Service() {
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) context.startForegroundService(intent) else context.startService(intent)
             } catch (_: IllegalStateException) {
                 // Android wouldn't start it now (the app out of sight): the
-                // next report tries again.
+                // next state tries again.
             }
         }
 

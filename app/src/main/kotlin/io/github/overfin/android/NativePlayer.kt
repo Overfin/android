@@ -2,6 +2,7 @@ package io.github.overfin.android
 
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.view.Gravity
 import android.view.SurfaceView
 import android.view.View
@@ -35,11 +36,26 @@ import org.json.JSONObject
 // the page what happens as a video element's events
 // (window.__overfinNative).
 @OptIn(UnstableApi::class)
-class NativePlayer(private val root: FrameLayout, private val web: WebView, private val origin: () -> String) {
+class NativePlayer(
+    private val root: FrameLayout,
+    private val web: WebView,
+    private val origin: () -> String,
+    // What plays, as the app's controls show it (null: nothing).
+    private val onState: (NowPlaying?) -> Unit,
+) {
     private val main = Handler(Looper.getMainLooper())
     private val surface = SurfaceView(root.context).apply { visibility = View.GONE }
     private var player: ExoPlayer? = null
     private var size: VideoSize? = null
+
+    // What the page says plays (its Media Session), for the app's controls.
+    private var title = ""
+    private var artist = ""
+    private var album = ""
+    private var artwork = ""
+
+    // When the app's controls were last told the place.
+    private var toldAt = 0L
 
     // What the page was last told, and what it waits for.
     private var loadedMetadata = false
@@ -89,6 +105,30 @@ class NativePlayer(private val root: FrameLayout, private val web: WebView, priv
 
         @JavascriptInterface
         fun stop() = main.post { this@NativePlayer.stop() }
+
+        // The page's Media Session (title, series and episode, picture), as
+        // JSON: what the notification and the lock screen show.
+        @JavascriptInterface
+        fun metadata(json: String) = main.post {
+            val m = Metadata.parse(json)
+            title = m.title
+            artist = m.artist
+            album = m.album
+            artwork = m.artwork
+            toldAt = 0
+            report()
+        }
+    }
+
+    /** command has the player do what a control asks: play, pause, seek (to ms), jump (ms ahead, or back when negative). */
+    fun command(what: String, ms: Long) {
+        val p = player ?: return
+        when (what) {
+            "play" -> p.play()
+            "pause" -> p.pause()
+            "seek" -> seekTo(ms)
+            "jump" -> seekTo(p.currentPosition + ms)
+        }
     }
 
     /** playing says whether a video is loaded here. */
@@ -141,9 +181,15 @@ class NativePlayer(private val root: FrameLayout, private val web: WebView, priv
 
     fun stop() {
         main.removeCallbacks(tick)
+        val was = player
         player?.release()
         player = null
         size = null
+        title = ""
+        artist = ""
+        album = ""
+        artwork = ""
+        if (was != null) onState(null)
         surface.visibility = View.GONE
         root.background = null
         web.setBackgroundColor(web.context.getColor(R.color.page))
@@ -239,6 +285,24 @@ class NativePlayer(private val root: FrameLayout, private val web: WebView, priv
             .put("error", errorCode(p.playerError))
         val json = JSONObject().put("state", state).put("events", JSONArray(events.toList()))
         web.evaluateJavascript("window.__overfinNative && window.__overfinNative($json);", null)
+        // The app's controls: on what changes, and the place every 2 s.
+        val now = SystemClock.elapsedRealtime()
+        if (events.any { it != "timeupdate" } || now - toldAt >= TOLD_EVERY) {
+            toldAt = now
+            onState(
+                NowPlaying(
+                    playing = p.playWhenReady && p.playbackState != Player.STATE_ENDED,
+                    positionMs = p.currentPosition,
+                    durationMs = if (duration == C.TIME_UNSET) 0 else duration,
+                    width = p.videoSize.width,
+                    height = p.videoSize.height,
+                    title = title,
+                    artist = artist,
+                    album = album,
+                    artwork = artwork,
+                ),
+            )
+        }
     }
 
     // A media element's error codes: 2 network, 3 decoding, 4 not supported.
@@ -267,6 +331,12 @@ class NativePlayer(private val root: FrameLayout, private val web: WebView, priv
         // How often the page hears the time while playing, as a video's timeupdate.
         private const val TICK = 250L
 
+        // How often the app's controls hear the place.
+        private const val TOLD_EVERY = 2_000L
+
+        /** pip is the script that marks the page as in a picture-in-picture window, or no more. */
+        fun pip(on: Boolean): String = "document.documentElement.classList.toggle('pip', $on);"
+
         // How long a segment's answer is waited for.
         private const val SEGMENT_WAIT = 30_000
 
@@ -283,3 +353,18 @@ class NativePlayer(private val root: FrameLayout, private val web: WebView, priv
 })();"""
     }
 }
+
+/** Metadata is a page's Media Session as the SDK passes it on. */
+data class Metadata(val title: String, val artist: String, val album: String, val artwork: String) {
+    companion object {
+        fun parse(json: String): Metadata = try {
+            val o = JSONObject(json)
+            Metadata(o.optString("title").take(300), o.optString("artist").take(300), o.optString("album").take(300), o.optString("artwork").take(2000))
+        } catch (_: org.json.JSONException) {
+            Metadata("", "", "", "")
+        }
+    }
+}
+
+/** run has the WebView's page run a script. */
+fun WebView.run(script: String) = evaluateJavascript(script, null)

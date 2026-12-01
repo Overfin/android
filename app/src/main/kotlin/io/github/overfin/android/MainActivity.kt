@@ -62,12 +62,9 @@ class MainActivity : Activity() {
     // play or pause.
     private var pipSet: Pair<Rational?, Boolean>? = null
 
-    // The app's controls act on this page's video (Playback.page).
-    private val control: (String, Long) -> Unit = { what, ms ->
-        // Played from the controls while out of sight: the view runs again.
-        if (what == "play") web.onResume()
-        web.run(PageVideo.command(what, ms))
-    }
+    // The app's controls (the notification, headphones, picture in
+    // picture) act on its player (Playback.page).
+    private val control: (String, Long) -> Unit = { what, ms -> native.command(what, ms) }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -97,7 +94,7 @@ class MainActivity : Activity() {
         web = newWebView()
         Playback.page = control
         root.addView(web)
-        native = NativePlayer(root, web) { origin }
+        native = NativePlayer(root, web, { origin }) { playing(it) }
         web.addJavascriptInterface(native.bridge, NativePlayer.NAME)
         web.addJavascriptInterface(AppFullscreen(), "OverfinFullscreen")
         setContentView(root)
@@ -123,7 +120,6 @@ class MainActivity : Activity() {
         if (named != origin) {
             closeFullscreen()
             keepScreenOn(false)
-            heard("{}")
             native.stop()
             setAppFullscreen(false)
             origin = named
@@ -138,14 +134,7 @@ class MainActivity : Activity() {
     }
 
     @SuppressLint("SetJavaScriptEnabled")
-    private fun newWebView() = object : WebView(this) {
-        // Out of sight (the screen off, another app), WebView says its page
-        // is hidden and the page's video stops, and won't play again: while
-        // a video is there, the page is told it's still in view.
-        override fun onWindowVisibilityChanged(visibility: Int) {
-            super.onWindowVisibilityChanged(if (Playback.now != null && Playback.page === control) VISIBLE else visibility)
-        }
-    }.apply {
+    private fun newWebView() = WebView(this).apply {
         setBackgroundColor(getColor(R.color.page))
         // The site draws its own scrollbar over the page: Android's would
         // make two.
@@ -163,7 +152,6 @@ class MainActivity : Activity() {
         webViewClient = Client()
         webChromeClient = Chrome()
         addJavascriptInterface(ScreenHdr(this@MainActivity), ScreenHdr.NAME)
-        addJavascriptInterface(PageVideo { heard(it) }, PageVideo.NAME)
     }
 
     private inner class Client : WebViewClient() {
@@ -189,9 +177,8 @@ class MainActivity : Activity() {
             // the lock holds again.
             if (Server.sameOrigin(url, origin)) {
                 away = false
-                view.run(PageVideo.SCRIPT)
                 view.run(NativePlayer.FULLSCREEN)
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && isInPictureInPictureMode) view.run(PageVideo.pip(true))
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && isInPictureInPictureMode) view.run(NativePlayer.pip(true))
             }
             if (forgetHistory) view.clearHistory()
             forgetHistory = false
@@ -238,11 +225,10 @@ class MainActivity : Activity() {
         override fun getDefaultVideoPoster(): Bitmap = Bitmap.createBitmap(1, 1, Bitmap.Config.ARGB_8888)
     }
 
-    // What the page's video does (PageVideo): only the server's own pages
-    // are heard.
-    private fun heard(json: String) {
+    // What the app's player plays (NativePlayer), or null: the
+    // notification, the lock screen and picture in picture follow it.
+    private fun playing(now: NowPlaying?) {
         if (isDestroyed || Playback.page !== control) return
-        val now = if (json == "{}") null else if (Server.sameOrigin(web.url ?: "", origin)) NowPlaying.parse(json) else return
         Playback.origin = origin
         Playback.now = now
         if (now == null) PlaybackService.end() else PlaybackService.update(this)
@@ -301,7 +287,7 @@ class MainActivity : Activity() {
     override fun onPictureInPictureModeChanged(isInPictureInPictureMode: Boolean, newConfig: Configuration) {
         super.onPictureInPictureModeChanged(isInPictureInPictureMode, newConfig)
         if (!::web.isInitialized) return
-        web.run(PageVideo.pip(isInPictureInPictureMode))
+        web.run(NativePlayer.pip(isInPictureInPictureMode))
         // The window closed (not opened back into the app): the video stops.
         if (!isInPictureInPictureMode && !started) control("pause", 0)
     }
