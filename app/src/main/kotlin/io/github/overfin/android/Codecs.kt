@@ -5,6 +5,7 @@ import androidx.annotation.OptIn
 import androidx.media3.common.Format
 import androidx.media3.common.MimeTypes
 import androidx.media3.common.util.UnstableApi
+import androidx.media3.decoder.ffmpeg.FfmpegLibrary
 import androidx.media3.exoplayer.mediacodec.MediaCodecUtil
 import java.util.concurrent.ConcurrentHashMap
 
@@ -41,12 +42,22 @@ object Codecs {
         return m.groupValues[1].split(',').map { it.trim() }.filter { it.isNotEmpty() }
     }
 
+    // A codecs string's media type: Media3's, and those it doesn't map:
+    // TrueHD's (mlpa) and MP2's (no ISO code of its own).
+    private fun mimeOf(codec: String): String? = when (codec.lowercase()) {
+        "mlpa" -> MimeTypes.AUDIO_TRUEHD
+        "mp2" -> MimeTypes.AUDIO_MPEG_L2
+        else -> MimeTypes.getMediaMimeType(codec)
+    }
+
     private fun decodes(context: Context, codec: String): Boolean = known.getOrPut(codec) { decoder(context, codec) }
 
     // Whether a decoder takes the codec: for a picture, its profile and
-    // level too (HEVC Main 10, AV1, Dolby Vision…).
+    // level too (HEVC Main 10, AV1, Dolby Vision…); for sound, the phone's
+    // or FFmpeg's (the app's own: DTS, TrueHD, MP2, AC3, E-AC3).
     private fun decoder(context: Context, codec: String): Boolean {
-        val mime = MimeTypes.getMediaMimeType(codec) ?: return false
+        val mime = mimeOf(codec) ?: return false
+        if (MimeTypes.isAudio(mime) && FfmpegLibrary.isAvailable() && FfmpegLibrary.supportsFormat(mime)) return true
         return try {
             val infos = MediaCodecUtil.getDecoderInfos(mime, false, false)
             if (infos.isEmpty()) false

@@ -23,6 +23,8 @@ android {
         targetSdk = 37
         versionCode = 8
         versionName = "0.6.0"
+        // ARM phones only: FFmpeg's decoders are built for these two.
+        ndk { abiFilters += listOf("arm64-v8a", "armeabi-v7a") }
     }
     signingConfigs {
         if (signing.containsKey("storeFile")) {
@@ -44,6 +46,10 @@ android {
 dependencies {
     implementation("androidx.media3:media3-exoplayer:1.11.1")
     implementation("androidx.media3:media3-exoplayer-hls:1.11.1")
+    // FFmpeg's audio decoders for what phones don't decode (DTS, TrueHD,
+    // MP2; AC3 and E-AC3 where a phone lacks Dolby's): Media3's FFmpeg
+    // module, built here by tools/build-ffmpeg.sh.
+    implementation(files("libs/media3-decoder-ffmpeg-1.11.1.aar"))
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.json:json:20260814")
 }

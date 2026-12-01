@@ -116,7 +116,9 @@ class NativePlayer(private val root: FrameLayout, private val web: WebView, priv
         val context = root.context
         loadedMetadata = false
         seeking = false
-        player = ExoPlayer.Builder(context, DefaultRenderersFactory(context).setEnableDecoderFallback(true))
+        player = ExoPlayer.Builder(context, DefaultRenderersFactory(context).setEnableDecoderFallback(true)
+            // The phone's decoders first, FFmpeg's for the rest.
+            .setExtensionRendererMode(DefaultRenderersFactory.EXTENSION_RENDERER_MODE_ON))
             .setMediaSourceFactory(DefaultMediaSourceFactory(context).setDataSourceFactory(TfdtFix.Factory(http)))
             .setAudioAttributes(AudioAttributes.Builder().setUsage(C.USAGE_MEDIA).setContentType(C.AUDIO_CONTENT_TYPE_MOVIE).build(), true)
             .setHandleAudioBecomingNoisy(true)
