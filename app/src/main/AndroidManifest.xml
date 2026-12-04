@@ -8,6 +8,15 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" />
 
+    <!-- The same app on phones and on Android TV: neither a touchscreen
+         nor TV's launcher is required. -->
+    <uses-feature
+        android:name="android.hardware.touchscreen"
+        android:required="false" />
+    <uses-feature
+        android:name="android.software.leanback"
+        android:required="false" />
+
     <!-- Plain http is allowed app-wide, as Android's network security
          config can't name address ranges; the app itself takes an http
          address only for a private network's (Server.originOf: a server's
@@ -15,6 +24,7 @@
          but over https. -->
     <application
         android:allowBackup="false"
+        android:banner="@drawable/banner"
         android:dataExtractionRules="@xml/no_backup"
         android:icon="@drawable/ic_launcher"
         android:label="@string/app_name"
@@ -32,6 +42,7 @@
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
+                <category android:name="android.intent.category.LEANBACK_LAUNCHER" />
             </intent-filter>
             <meta-data
                 android:name="android.app.shortcuts"
