@@ -24,6 +24,7 @@ class ConnectActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setContentView(R.layout.activity_connect)
+        centerColumn()
         address = findViewById(R.id.address)
         error = findViewById(R.id.error)
         connect = findViewById(R.id.connect)

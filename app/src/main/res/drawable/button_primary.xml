@@ -1,6 +1,13 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Overfin's main button: the accent, lighter when focused or pressed. -->
+<!-- Overfin's main button: the accent, lighter when focused or pressed,
+     faded while it can't be used. -->
 <selector xmlns:android="http://schemas.android.com/apk/res/android">
+    <item android:state_enabled="false">
+        <shape>
+            <solid android:color="@color/accent_soft" />
+            <corners android:radius="8dp" />
+        </shape>
+    </item>
     <item android:state_focused="true">
         <shape>
             <solid android:color="@color/accent_hover" />

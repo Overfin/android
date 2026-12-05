@@ -5,11 +5,9 @@ import android.app.AlertDialog
 import android.content.Intent
 import android.graphics.Bitmap
 import android.os.Bundle
-import android.view.Gravity
 import android.view.LayoutInflater
 import android.view.View
 import android.widget.Button
-import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
@@ -25,9 +23,7 @@ class ServersActivity : Activity() {
         super.onCreate(savedInstanceState)
         setContentView(R.layout.activity_servers)
         rows = findViewById(R.id.rows)
-        // On a tablet or a TV, a column in the middle.
-        val width = resources.getDimensionPixelSize(R.dimen.column_width)
-        if (width > 0) findViewById<View>(R.id.column).layoutParams = FrameLayout.LayoutParams(width, FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.CENTER_HORIZONTAL)
+        centerColumn()
         findViewById<Button>(R.id.add).setOnClickListener { startActivity(Intent(this, ConnectActivity::class.java)) }
         findViewById<Button>(R.id.licenses).setOnClickListener { startActivity(Intent(this, LicensesActivity::class.java)) }
         if (intent.getBooleanExtra(EXTRA_UNREACHABLE, false)) {
