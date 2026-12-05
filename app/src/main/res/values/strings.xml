@@ -21,4 +21,6 @@
     <string name="back_10">Back 10 s</string>
     <string name="forward_10">Forward 10 s</string>
     <string name="licenses">Licenses</string>
+    <string name="lgpl_2_1" translatable="false">GNU Lesser General Public License, version 2.1</string>
+    <string name="apache_2_0" translatable="false">Apache License, Version 2.0</string>
 </resources>
