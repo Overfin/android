@@ -2,7 +2,6 @@ package io.github.overfin.android
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
-import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -11,25 +10,20 @@ class ServerListTest {
     private val b = ServerEntry("https://b.test", "B")
 
     @Test
-    fun addingKeepsTheOthersAndBecomesTheLastUsed() {
+    fun addingKeepsTheOthers() {
         val list = ServerList().added(a).added(b)
         assertEquals(listOf(a, b), list.entries)
-        assertEquals(b.origin, list.last)
     }
 
     @Test
     fun addingAgainOnlyUpdatesTheName() {
         val list = ServerList().added(a).added(b).added(ServerEntry(a.origin, "New"))
         assertEquals(listOf(ServerEntry(a.origin, "New"), b), list.entries)
-        assertEquals(a.origin, list.last)
     }
 
     @Test
-    fun removingTheLastUsedLeavesNone() {
-        val list = ServerList().added(a).added(b).removed(b.origin)
-        assertEquals(listOf(a), list.entries)
-        assertNull(list.last)
-        assertEquals(b.origin, ServerList().added(b).added(a).removed(a.origin).opened(b.origin).last)
+    fun removingKeepsTheOthers() {
+        assertEquals(listOf(a), ServerList().added(a).added(b).removed(b.origin).entries)
     }
 
     @Test
@@ -37,7 +31,6 @@ class ServerListTest {
         val list = ServerList().added(a)
         assertTrue(a.origin in list)
         assertFalse("https://evil.test" in list)
-        assertEquals(a.origin, list.opened("https://evil.test").last)
     }
 
     @Test
@@ -55,7 +48,7 @@ class ServerListTest {
     }
 
     @Test
-    fun aLastUsedOutOfTheListIsIgnored() {
-        assertNull(ServerList.decode("""{"servers":[],"last":"https://evil.test"}""").last)
+    fun anOlderAppsLastUsedIsIgnored() {
+        assertEquals(ServerList(listOf(a)), ServerList.decode("""{"servers":[{"origin":"https://a.test","name":"A"}],"last":"https://a.test"}"""))
     }
 }

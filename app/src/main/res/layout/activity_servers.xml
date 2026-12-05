@@ -1,54 +1,94 @@
 <?xml version="1.0" encoding="utf-8"?>
 <ScrollView xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools"
     android:layout_width="match_parent"
     android:layout_height="match_parent"
+    android:fillViewport="true"
     android:fitsSystemWindows="true">
-
     <LinearLayout
+        android:id="@+id/column"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
+        android:layout_gravity="center_horizontal"
         android:orientation="vertical"
-        android:padding="24dp">
-
+        android:paddingHorizontal="20dp"
+        android:paddingTop="32dp"
+        android:paddingBottom="24dp">
+        <!-- Overfin's banner: its logo and its name, as on the site. -->
+        <LinearLayout
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_gravity="center_horizontal"
+            android:layout_marginBottom="32dp"
+            android:accessibilityHeading="true"
+            android:contentDescription="@string/app_name"
+            tools:ignore="UseCompoundDrawables"
+            android:gravity="center_vertical"
+            android:orientation="horizontal">
+            <ImageView
+                android:layout_width="44dp"
+                android:layout_height="44dp"
+                android:importantForAccessibility="no"
+                android:src="@drawable/logo" />
+            <TextView
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginStart="10dp"
+                android:importantForAccessibility="no"
+                android:letterSpacing="0.01"
+                android:text="@string/app_name"
+                android:textColor="@color/text"
+                android:textSize="30sp"
+                android:textStyle="bold" />
+        </LinearLayout>
         <TextView
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:layout_marginBottom="16dp"
+            android:layout_marginBottom="12dp"
             android:accessibilityHeading="true"
             android:text="@string/servers"
-            android:textColor="@color/text"
-            android:textSize="24sp" />
-
+            android:textColor="@color/muted"
+            android:textSize="15sp"
+            android:textStyle="bold" />
         <TextView
             android:id="@+id/error"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:layout_marginBottom="16dp"
+            android:layout_marginBottom="12dp"
             android:accessibilityLiveRegion="polite"
-            android:textColor="#FF8A8A"
+            android:textColor="@color/danger"
             android:visibility="gone" />
-
         <LinearLayout
             android:id="@+id/rows"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:orientation="vertical" />
-
         <Button
             android:id="@+id/add"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:layout_marginTop="16dp"
-            android:minHeight="48dp"
-            android:text="@string/add_server" />
-
+            android:layout_marginTop="8dp"
+            android:background="@drawable/button_primary"
+            android:minHeight="52dp"
+            android:stateListAnimator="@null"
+            android:text="@string/add_server"
+            android:textAllCaps="false"
+            android:textColor="@color/on_accent"
+            android:textSize="16sp"
+            android:textStyle="bold" />
         <Button
             android:id="@+id/licenses"
-            style="?android:attr/borderlessButtonStyle"
-            android:layout_width="match_parent"
+            android:layout_width="wrap_content"
             android:layout_height="wrap_content"
-            android:layout_marginTop="24dp"
+            android:layout_gravity="center_horizontal"
+            android:layout_marginTop="32dp"
+            android:background="@drawable/button_quiet"
             android:minHeight="48dp"
-            android:text="@string/licenses" />
+            android:paddingHorizontal="16dp"
+            android:stateListAnimator="@null"
+            android:text="@string/licenses"
+            android:textAllCaps="false"
+            android:textColor="@color/muted"
+            android:textSize="14sp" />
     </LinearLayout>
 </ScrollView>

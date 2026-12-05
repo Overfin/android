@@ -6,25 +6,21 @@ import org.json.JSONObject
 
 data class ServerEntry(val origin: String, val name: String)
 
-// The servers someone added, and the one they last used.
-data class ServerList(val entries: List<ServerEntry> = emptyList(), val last: String? = null) {
+// The servers someone added. (An older app also stored the one last used,
+// which it opened at its start: decode ignores it.)
+data class ServerList(val entries: List<ServerEntry> = emptyList()) {
     operator fun contains(origin: String): Boolean = entries.any { it.origin == origin }
 
-    /** added puts a server in the list, or updates its name, and makes it the last used. */
-    fun added(entry: ServerEntry): ServerList {
-        val updated = if (entry.origin in this) entries.map { if (it.origin == entry.origin) entry else it } else entries + entry
-        return ServerList(updated, entry.origin)
-    }
+    /** added puts a server in the list, or updates its name. */
+    fun added(entry: ServerEntry): ServerList =
+        ServerList(if (entry.origin in this) entries.map { if (it.origin == entry.origin) entry else it } else entries + entry)
 
-    fun removed(origin: String): ServerList =
-        ServerList(entries.filter { it.origin != origin }, last.takeIf { it != origin })
-
-    fun opened(origin: String): ServerList = if (origin in this) copy(last = origin) else this
+    fun removed(origin: String): ServerList = ServerList(entries.filter { it.origin != origin })
 
     fun encode(): String {
         val servers = JSONArray()
         entries.forEach { servers.put(JSONObject().put("origin", it.origin).put("name", it.name)) }
-        return JSONObject().put("servers", servers).put("last", last ?: JSONObject.NULL).toString()
+        return JSONObject().put("servers", servers).toString()
     }
 
     companion object {
@@ -38,8 +34,7 @@ data class ServerList(val entries: List<ServerEntry> = emptyList(), val last: St
                     val server = servers.getJSONObject(it)
                     ServerEntry(server.getString("origin"), server.getString("name"))
                 }
-                val last = if (json.isNull("last")) null else json.getString("last")
-                ServerList(entries, last.takeIf { origin -> entries.any { it.origin == origin } })
+                ServerList(entries)
             } catch (_: JSONException) {
                 ServerList()
             }

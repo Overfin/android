@@ -11,7 +11,7 @@ https, but for a private network's address written as such (as
 `192.168.1.10`, a server's gateway on its LAN), which may be plain http.
 
 It can hold several servers, each with its own account: nothing has to be set
-up between them. Long-press the app's icon and choose "Servers" to add, open or
+up between them. The app's icon opens its list of servers, to add, open or
 remove one. Removing a server erases its sign-in and site data from the device.
 A home screen icon opens its own server. A server with its own branding offers
 one, with its name and logo, when it's added, and any server can get one from

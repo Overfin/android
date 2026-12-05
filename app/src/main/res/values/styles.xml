@@ -1,8 +1,16 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
+    <!-- Overfin's dark look (overfin-ui's theme.css): the site's values. -->
     <color name="page">#0C0D11</color>
-    <color name="text">#F2F3F5</color>
-    <color name="accent">#5CC2FF</color>
+    <color name="panel">#16181E</color>
+    <color name="border">#2B2F39</color>
+    <color name="text">#ECECF0</color>
+    <color name="muted">#A1A4AD</color>
+    <color name="accent">#6AA8FF</color>
+    <color name="accent_hover">#8DBCFF</color>
+    <color name="accent_soft">#246AA8FF</color>
+    <color name="on_accent">#0B1020</color>
+    <color name="danger">#FF6B6B</color>
     <style name="Theme.Overfin" parent="android:Theme.Material.NoActionBar">
         <item name="android:colorAccent">@color/accent</item>
         <item name="android:colorBackground">@color/page</item>

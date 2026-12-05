@@ -66,13 +66,7 @@ object ServerIcon {
     private fun pin(activity: Activity, origin: String, fallbackName: String?) {
         val shortcuts = activity.getSystemService(ShortcutManager::class.java)
         thread {
-            val brand = try {
-                JSONObject(String(fetch("$origin/api/v1/branding"))).takeIf { it.optBoolean("custom") }
-            } catch (_: IOException) {
-                null
-            } catch (_: JSONException) {
-                null
-            }
+            val brand = branding(origin)
             val name = brand?.optString("name").orEmpty().ifEmpty { fallbackName.orEmpty() }
             if (name.isEmpty()) return@thread
             val logo = Server.logoAddress(origin, brand?.optString("logo").orEmpty())?.let(::logoIcon)
@@ -94,6 +88,39 @@ object ServerIcon {
         }
     }
 
+    /**
+     * logo is the logo of a server with its own branding, about size pixels
+     * across; null for one without, or when it can't be read. It reads the
+     * network: never on the main thread.
+     */
+    fun logo(origin: String, size: Int): Bitmap? {
+        val address = Server.logoAddress(origin, branding(origin)?.optString("logo").orEmpty()) ?: return null
+        return try {
+            decode(fetch(address), size)
+        } catch (_: IOException) {
+            null
+        }
+    }
+
+    /** branding is what a server with its own branding says of it; null for one without, or unreachable. */
+    private fun branding(origin: String): JSONObject? = try {
+        JSONObject(String(fetch("$origin/api/v1/branding"))).takeIf { it.optBoolean("custom") }
+    } catch (_: IOException) {
+        null
+    } catch (_: JSONException) {
+        null
+    }
+
+    /** decode reads a picture, halved while it's twice size or more; null when it isn't one. */
+    private fun decode(bytes: ByteArray, size: Int): Bitmap? {
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+        if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
+        var sample = 1
+        while (maxOf(bounds.outWidth, bounds.outHeight) / (sample * 2) >= size) sample *= 2
+        return BitmapFactory.decodeByteArray(bytes, 0, bytes.size, BitmapFactory.Options().apply { inSampleSize = sample })
+    }
+
     /** logoIcon is the logo centred on the page's color; null when it can't be read. */
     @TargetApi(Build.VERSION_CODES.O)
     private fun logoIcon(address: String): Icon? {
@@ -102,12 +129,7 @@ object ServerIcon {
         } catch (_: IOException) {
             return null
         }
-        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-        BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
-        if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
-        var sample = 1
-        while (maxOf(bounds.outWidth, bounds.outHeight) / (sample * 2) >= SAFE_SIZE) sample *= 2
-        val logo = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, BitmapFactory.Options().apply { inSampleSize = sample }) ?: return null
+        val logo = decode(bytes, SAFE_SIZE) ?: return null
         val scale = SAFE_SIZE.toFloat() / maxOf(logo.width, logo.height)
         val width = (logo.width * scale).toInt()
         val height = (logo.height * scale).toInt()

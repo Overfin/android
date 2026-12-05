@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- The servers page's column: the screen's width on a phone. -->
+    <dimen name="column_width">0dp</dimen>
+    <!-- A server's logo on its card. -->
+    <dimen name="server_logo">44dp</dimen>
+</resources>

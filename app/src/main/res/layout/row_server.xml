@@ -1,56 +1,94 @@
 <?xml version="1.0" encoding="utf-8"?>
+<!-- A server's card: its logo, name and address (a tap opens it), and
+     what can be done with it below. -->
 <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
     android:layout_width="match_parent"
     android:layout_height="wrap_content"
-    android:layout_marginBottom="16dp"
-    android:orientation="vertical">
-
+    android:layout_marginBottom="12dp"
+    android:background="@drawable/card"
+    android:orientation="vertical"
+    android:padding="4dp">
     <LinearLayout
         android:id="@+id/open"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:background="?android:attr/selectableItemBackground"
+        android:background="@drawable/button_quiet"
         android:clickable="true"
         android:focusable="true"
-        android:minHeight="48dp"
-        android:orientation="vertical"
-        android:paddingVertical="8dp">
-
-        <TextView
-            android:id="@+id/name"
-            android:layout_width="match_parent"
+        android:gravity="center_vertical"
+        android:minHeight="64dp"
+        android:orientation="horizontal"
+        android:padding="12dp">
+        <ImageView
+            android:id="@+id/logo"
+            android:layout_width="@dimen/server_logo"
+            android:layout_height="@dimen/server_logo"
+            android:importantForAccessibility="no"
+            android:scaleType="fitCenter"
+            android:src="@drawable/logo" />
+        <LinearLayout
+            android:layout_width="0dp"
             android:layout_height="wrap_content"
-            android:textColor="@color/text"
-            android:textSize="18sp" />
-
-        <TextView
-            android:id="@+id/address"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:textColor="#A9ADB5"
-            android:textSize="14sp" />
+            android:layout_marginStart="14dp"
+            android:layout_weight="1"
+            android:orientation="vertical">
+            <TextView
+                android:id="@+id/name"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:ellipsize="end"
+                android:maxLines="1"
+                android:textColor="@color/text"
+                android:textSize="18sp"
+                android:textStyle="bold" />
+            <TextView
+                android:id="@+id/address"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:ellipsize="middle"
+                android:maxLines="1"
+                android:textColor="@color/muted"
+                android:textSize="14sp" />
+        </LinearLayout>
     </LinearLayout>
-
+    <View
+        android:layout_width="match_parent"
+        android:layout_height="1dp"
+        android:layout_marginHorizontal="12dp"
+        android:background="@color/border" />
     <LinearLayout
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:gravity="end"
-        android:orientation="horizontal">
-
+        android:orientation="horizontal"
+        android:padding="4dp"
+        style="?android:attr/buttonBarStyle">
         <Button
             android:id="@+id/icon"
-            style="?android:attr/borderlessButtonStyle"
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
+            style="?android:attr/buttonBarButtonStyle"
+            android:background="@drawable/button_quiet"
             android:minHeight="48dp"
-            android:text="@string/add_icon" />
-
+            android:paddingHorizontal="14dp"
+            android:stateListAnimator="@null"
+            android:text="@string/add_icon"
+            android:textAllCaps="false"
+            android:textColor="@color/accent"
+            android:textSize="14sp" />
         <Button
             android:id="@+id/remove"
-            style="?android:attr/borderlessButtonStyle"
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
+            android:layout_marginStart="4dp"
+            style="?android:attr/buttonBarButtonStyle"
+            android:background="@drawable/button_quiet"
             android:minHeight="48dp"
-            android:text="@string/remove" />
+            android:paddingHorizontal="14dp"
+            android:stateListAnimator="@null"
+            android:text="@string/remove"
+            android:textAllCaps="false"
+            android:textColor="@color/danger"
+            android:textSize="14sp" />
     </LinearLayout>
 </LinearLayout>

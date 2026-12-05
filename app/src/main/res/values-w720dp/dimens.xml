@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- On a tablet or a TV, a column in the middle, as the site's pages are. -->
+    <dimen name="column_width">560dp</dimen>
+</resources>

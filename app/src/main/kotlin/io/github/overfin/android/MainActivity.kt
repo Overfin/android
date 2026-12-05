@@ -73,16 +73,16 @@ class MainActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         val list = Server.load(this)
-        val named = intent.getStringExtra(EXTRA_SERVER)
-        // Other apps can start this one too: only a server in the list opens.
-        val target = if (named != null) named.takeIf { it in list } else list.last
+        // A server's home screen icon opens that server (OpenActivity).
+        // Other apps can start this one too: only a server in the list
+        // opens.
+        val target = intent.getStringExtra(EXTRA_SERVER)?.takeIf { it in list }
         if (target == null) {
             startActivity(if (list.entries.isEmpty()) Intent(this, ConnectActivity::class.java) else Intent(this, ServersActivity::class.java))
             finish()
             return
         }
         origin = target
-        Server.store(this, list.opened(target))
         if (applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE != 0) WebView.setWebContentsDebuggingEnabled(true)
         root = FrameLayout(this)
         // On recent Android the app draws under the system bars: keep the site clear of them.
@@ -120,7 +120,6 @@ class MainActivity : Activity() {
             startActivity(Intent(this, ServersActivity::class.java))
             return
         }
-        Server.store(this, list.opened(named))
         if (named != origin) {
             closeFullscreen()
             keepScreenOn(false)
