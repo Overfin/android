@@ -1,6 +1,6 @@
 # Overfin for Android
 
-The Overfin app for Android phones. It asks for a server's address,
+The Overfin app for Android phones and Android TV. It asks for a server's address,
 checks that it's an Overfin server, then shows that server's own site, locked
 to that server. The site comes from the server, so it updates with it: an app
 release is only needed when the app's own part changes.
@@ -16,6 +16,9 @@ remove one. Removing a server erases its sign-in and site data from the device.
 A home screen icon opens its own server. A server with its own branding offers
 one, with its name and logo, when it's added, and any server can get one from
 the list. Android asks before adding it.
+
+On Android TV (since 0.8.0), the same app shows on the TV's home screen, with
+a banner of Overfin's mark.
 
 ## Install
 
