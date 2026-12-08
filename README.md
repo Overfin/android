@@ -6,7 +6,14 @@ to that server. The site comes from the server, so it updates with it: an app
 release is only needed when the app's own part changes.
 
 The app adds what a page can't do by itself in a WebView: fullscreen video,
-keeping the screen on while playing, the back button. Addresses must use
+keeping the screen on while playing, the back button, and a player of its
+own. Videos play with Android's decoders through Media3, on a surface under
+the site's player page, which keeps its controls, subtitles and menus; so
+what the phone decodes (HEVC, AV1, Dolby sound, HDR) plays as it is, and the
+site learns what the screen shows in HDR, which WebView doesn't tell it.
+While a video plays, a media session gives it the lock screen's,
+headphones' and Android's media controls, with a notification; picture in
+picture opens from the player's button, and a video out of sight pauses. Addresses must use
 https, but for a private network's address written as such (as
 `192.168.1.10`, a server's gateway on its LAN), which may be plain http.
 
@@ -24,7 +31,8 @@ shows the site the same way, with the same list of servers.
 ## Install
 
 Download the APK from the [latest release](https://github.com/Overfin/android/releases/latest)
-and open it on the phone (Android 7 or later); Android asks to allow
+and open it on the phone (Android 7 or later, an ARM processor: its
+FFmpeg decoders are built for ARM only); Android asks to allow
 installing from the browser or file manager the first time. Releases are
 signed with the same key, so each one installs over the last; the
 certificate's SHA-256 fingerprint is
@@ -41,7 +49,8 @@ The app includes [AndroidX Media3](https://github.com/androidx/media) 1.11.1
 E-AC3, DTS, TrueHD/MLP, MP2) through Media3's FFmpeg module, so that sound
 a phone doesn't decode plays as it is. [FFmpeg](https://ffmpeg.org) is
 licensed under the GNU Lesser General Public License 2.1 or later; it's
-unmodified (release/6.0, commit 573f2b8) and built as a shared library,
+unmodified (the head of its release/6.0 branch when built: commit 573f2b8
+for the current release) and built as a shared library,
 `libffmpegJNI.so`, which can be rebuilt and replaced:
 `tools/build-ffmpeg.sh` builds `app/libs/media3-decoder-ffmpeg-1.11.1.aar`
 from Media3's and FFmpeg's sources (Android NDK r28c). The app shows these
