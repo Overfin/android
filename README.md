@@ -26,7 +26,8 @@ the list. Android asks before adding it.
 
 On Android TV (since 0.8.0), the same app shows on the TV's home screen, with
 a banner of Overfin's mark. On LG TVs, [Overfin for webOS](https://github.com/Overfin/webos)
-shows the site the same way, with the same list of servers.
+shows the site the same way, with the same list of servers, and on computers
+[Overfin for desktop](https://github.com/Overfin/desktop), being built, will.
 
 ## Install
 
