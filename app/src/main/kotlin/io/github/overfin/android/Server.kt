@@ -70,15 +70,15 @@ object Server {
 
     /**
      * privateAddress tells whether host is an IP address of a private network, written as such: 10/8,
-     * 172.16/12, 192.168/16, 100.64/10 (the shared range VPNs use), and unique-local IPv6 (fc00::/7).
-     * A name is never one: what it stands for can't be checked here, nor stays the same.
+     * 172.16/12, 192.168/16, 100.64/10 (the shared range VPNs use), unique-local IPv6 (fc00::/7), and the
+     * machine's own (127/8, ::1). A name is never one: what it stands for can't be checked here, nor stays the same.
      */
     fun privateAddress(host: String): Boolean {
         ipv4.matchEntire(host)?.let { m ->
             val b = m.groupValues.drop(1).map { it.toInt() }
             if (b.any { it > 255 }) return false
             return b[0] == 10 || (b[0] == 172 && b[1] in 16..31) || (b[0] == 192 && b[1] == 168) ||
-                (b[0] == 100 && b[1] in 64..127)
+                (b[0] == 100 && b[1] in 64..127) || b[0] == 127
         }
         val inner = host.removePrefix("[").removeSuffix("]")
         // Only a literal: a name would be looked up.
@@ -88,7 +88,7 @@ object Server {
         } catch (_: Exception) {
             return false
         }
-        return addr is Inet6Address && (addr.address[0].toInt() and 0xfe) == 0xfc
+        return addr is Inet6Address && ((addr.address[0].toInt() and 0xfe) == 0xfc || addr.isLoopbackAddress)
     }
 
     /** logoAddress is the address of a logo the server names by its path, null for anything else. */

@@ -15,7 +15,8 @@ While a video plays, a media session gives it the lock screen's,
 headphones' and Android's media controls, with a notification; picture in
 picture opens from the player's button, and a video out of sight pauses. Addresses must use
 https, but for a private network's address written as such (as
-`192.168.1.10`, a server's gateway on its LAN), which may be plain http.
+`192.168.1.10`, a server's gateway on its LAN) or the device's own
+(`127.0.0.1`, `[::1]`), which may be plain http.
 
 It can hold several servers, each with its own account: nothing has to be set
 up between them. The app's icon opens its list of servers, to add, open or
