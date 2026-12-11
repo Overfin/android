@@ -1,5 +1,5 @@
 Overfin for Android
-MIT License. Source: https://github.com/Overfin/android
+GNU Affero General Public License, version 3. Source: https://github.com/Overfin/android
 
 It includes:
 
