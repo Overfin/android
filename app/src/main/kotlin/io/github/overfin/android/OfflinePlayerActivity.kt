@@ -210,6 +210,7 @@ class OfflinePlayerActivity : Activity() {
 
     private fun showControls(on: Boolean) {
         controls.visibility = if (on) View.VISIBLE else View.GONE
+        captions.raised = on
         if (!on) menu.visibility = View.GONE
     }
 

@@ -27,6 +27,18 @@ import androidx.media3.extractor.text.webvtt.WebvttParser
 class CaptionsView(context: Context, attrs: AttributeSet? = null) : FrameLayout(context, attrs) {
     private var shown: List<Cue> = emptyList()
     private var area = Rect()
+    private var lifted = false
+
+    /** raised lifts the lines at the bottom above the player's controls while they show, as the site's player does. */
+    var raised: Boolean
+        get() = lifted
+        set(on) {
+            if (on == lifted) return
+            lifted = on
+            val cues = shown
+            shown = emptyList()
+            show(cues, area)
+        }
 
     /** show draws cues over the picture's area (in this view's coordinates); the same cues again change nothing. */
     fun show(cues: List<Cue>, picture: Rect) {
@@ -37,7 +49,10 @@ class CaptionsView(context: Context, attrs: AttributeSet? = null) : FrameLayout(
         if (cues.isEmpty() || area.width() <= 0 || area.height() <= 0) return
         val lines = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER_HORIZONTAL }
         var top = false
-        val size = (area.width() * 0.026f).coerceIn(dp(16f), dp(33.6f))
+        // Text lines sit on the player, as the site's do: 5 % from its sides, 4 % from its top or bottom, sized by its width.
+        val playerW = if (width > 0) width else area.right
+        val playerH = if (height > 0) height else area.bottom
+        val size = (playerW * 0.026f).coerceIn(dp(16f), dp(33.6f))
         for (cue in cues) {
             val bitmap = cue.bitmap
             if (bitmap != null) {
@@ -53,7 +68,9 @@ class CaptionsView(context: Context, attrs: AttributeSet? = null) : FrameLayout(
             }
             val text = cue.text ?: continue
             if (cue.line != Cue.DIMEN_UNSET && (cue.lineType == Cue.LINE_TYPE_FRACTION && cue.line < 0.4f || cue.lineType == Cue.LINE_TYPE_NUMBER && cue.line >= 0)) top = true
-            text.toString().split('\n').filter { it.isNotBlank() }.forEach { line ->
+            // A cue is one box, its lines in it (its italics and bold kept), as the site draws it.
+            val line = text.trim()
+            if (line.isNotEmpty()) {
                 lines.addView(
                     TextView(context).apply {
                         this.text = line
@@ -69,17 +86,18 @@ class CaptionsView(context: Context, attrs: AttributeSet? = null) : FrameLayout(
             }
         }
         if (lines.childCount > 0) {
-            val margin = (area.height() * 0.04f).toInt()
+            val margin = (playerH * 0.04f).toInt()
             addView(
                 lines,
-                LayoutParams(area.width() * 9 / 10, LayoutParams.WRAP_CONTENT, Gravity.TOP or Gravity.START).apply {
-                    leftMargin = area.left + area.width() / 20
-                    topMargin = if (top) area.top + margin else 0
+                LayoutParams(playerW * 9 / 10, LayoutParams.WRAP_CONTENT, Gravity.TOP or Gravity.START).apply {
+                    leftMargin = playerW / 20
+                    topMargin = if (top) margin else 0
                 },
             )
             if (!top) {
-                lines.measure(MeasureSpec.makeMeasureSpec(area.width() * 9 / 10, MeasureSpec.EXACTLY), MeasureSpec.makeMeasureSpec(0, MeasureSpec.UNSPECIFIED))
-                (lines.layoutParams as LayoutParams).topMargin = area.bottom - margin - lines.measuredHeight
+                lines.measure(MeasureSpec.makeMeasureSpec(playerW * 9 / 10, MeasureSpec.EXACTLY), MeasureSpec.makeMeasureSpec(0, MeasureSpec.UNSPECIFIED))
+                val lift = if (lifted) maxOf(margin, dp(152f).toInt()) else margin
+                (lines.layoutParams as LayoutParams).topMargin = playerH - lift - lines.measuredHeight
             }
         }
         visibility = View.VISIBLE

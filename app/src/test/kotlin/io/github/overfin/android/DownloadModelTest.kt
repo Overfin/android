@@ -337,6 +337,8 @@ class DownloadModelTest {
 
 class QueueTest {
     private val ask = Ask("t1", "c1", Ask.FILE)
+    private val on = { _: String -> "p1" }
+    private val on2 = { _: String -> "p2" }
     private fun copy(id: String, state: String, addedAt: Long, pause: String? = null, retryAt: Long = 0, holders: List<Holder> = listOf(Holder("p1", Holder.HOLDING))) =
         StoredCopy(id, "https://media.example.org", ask, emptyList(), TitleInfo("x", "movie"), JSONObject(), state, addedAt, pause = pause, retryAt = retryAt, holders = holders)
 
@@ -345,26 +347,42 @@ class QueueTest {
         val a = copy("a", StoredCopy.QUEUED, 1)
         val b = copy("b", StoredCopy.DOWNLOADING, 5)
         val c = copy("c", StoredCopy.QUEUED, 3)
-        assertEquals("b", Queue.current(listOf(a, b, c))?.id)
+        assertEquals("b", Queue.current(listOf(a, b, c), on)?.id)
         // Paused by hand, or out of space: the next waiting goes.
-        assertEquals("a", Queue.current(listOf(a, b.copy(pause = StoredCopy.USER), c))?.id)
-        assertEquals("c", Queue.current(listOf(a.copy(pause = StoredCopy.SPACE), c))?.id)
+        assertEquals("a", Queue.current(listOf(a, b.copy(pause = StoredCopy.USER), c), on)?.id)
+        assertEquals("c", Queue.current(listOf(a.copy(pause = StoredCopy.SPACE), c), on)?.id)
         // Done, refused: nothing left.
-        assertNull(Queue.current(listOf(copy("d", StoredCopy.COMPLETE, 1), copy("e", StoredCopy.REFUSED, 2))))
+        assertNull(Queue.current(listOf(copy("d", StoredCopy.COMPLETE, 1), copy("e", StoredCopy.REFUSED, 2)), on))
     }
 
     @Test
     fun aSecondProfilesPlayWaitsForTheFirstAnswer() {
         val waiting = Holder("p2", Holder.WAITING)
         val unanswered = copy("a", StoredCopy.QUEUED, 1, holders = listOf(Holder("p1", Holder.HOLDING), waiting))
-        assertTrue(Queue.reusing(listOf(unanswered), 10).isEmpty())
+        assertTrue(Queue.reusing(listOf(unanswered), 10, on2).isEmpty())
         val answered = unanswered.copy(key = "0".repeat(32), facts = Facts("e", "direct", "file", null, null))
-        assertEquals(listOf("p2"), Queue.reusing(listOf(answered), 10).map { it.second.profileId })
+        assertEquals(listOf("p2"), Queue.reusing(listOf(answered), 10, on2).map { it.second.profileId })
         // Refused for a limit: tried again later, not before.
         val later = answered.withHolder(waiting.copy(retryAt = 100))
-        assertTrue(Queue.reusing(listOf(later), 10).isEmpty())
+        assertTrue(Queue.reusing(listOf(later), 10, on2).isEmpty())
         assertEquals(100L, Queue.nextTry(listOf(later), 10))
         assertEquals(50L, Queue.nextTry(listOf(later, copy("b", StoredCopy.QUEUED, 2, retryAt = 50)), 10))
         assertNull(Queue.nextTry(listOf(copy("c", StoredCopy.COMPLETE, 2, retryAt = 50)), 10))
+        // Another profile on the server: its play isn't made (it would be that profile's).
+        assertTrue(Queue.reusing(listOf(answered), 10, on).isEmpty())
+    }
+
+    @Test
+    fun aPlayIsMadeOnlyWhileItsProfileIsOn() {
+        val anna = copy("a", StoredCopy.QUEUED, 1)
+        val ben = copy("b", StoredCopy.QUEUED, 2, holders = listOf(Holder("p2", Holder.HOLDING)))
+        // Ben on: Anna's waits, Ben's goes though asked later.
+        assertEquals("b", Queue.current(listOf(anna, ben), on2)?.id)
+        assertEquals("a", Queue.current(listOf(anna, ben), on)?.id)
+        // Not known (no answer, signed out): no play.
+        assertNull(Queue.current(listOf(anna, ben)) { null })
+        // One under way with its play goes on, whoever is on.
+        val live = Live("play1", "tk1", "p1", 0)
+        assertEquals("a", Queue.current(listOf(anna.copy(state = StoredCopy.DOWNLOADING, live = live), ben), on2)?.id)
     }
 }

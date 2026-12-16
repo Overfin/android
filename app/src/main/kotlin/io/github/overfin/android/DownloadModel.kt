@@ -455,14 +455,22 @@ object Refusal {
 
 /** Queue says what the downloads do next: one copy at a time, the one under way, else the oldest waiting. */
 object Queue {
-    /** current is the copy to work on now: under way and not paused, else the first asked of those waiting. */
-    fun current(copies: List<StoredCopy>): StoredCopy? =
-        copies.firstOrNull { it.state == StoredCopy.DOWNLOADING && it.pause == null }
-            ?: copies.filter { it.state == StoredCopy.QUEUED && it.pause == null }.minByOrNull { it.addedAt }
+    /**
+     * current is the copy to work on now: under way and not paused, else the first asked of those waiting.
+     * A copy needing a play (none live) goes only while one of its profiles is the one on at its server
+     * (active, by server; null when unknown): plays are the session's profile's.
+     */
+    fun current(copies: List<StoredCopy>, active: (String) -> String?): StoredCopy? {
+        val ready = { c: StoredCopy -> c.live != null || active(c.origin).let { p -> p != null && c.holders.any { it.profileId == p && it.visible && it.state == Holder.HOLDING } } }
+        return copies.firstOrNull { it.state == StoredCopy.DOWNLOADING && it.pause == null && ready(it) }
+            ?: copies.filter { it.state == StoredCopy.QUEUED && it.pause == null }.sortedBy { it.addedAt }.firstOrNull(ready)
+    }
 
-    /** reusing are the profiles to get a copy the device has now: their play is due, and the copy's facts known. */
-    fun reusing(copies: List<StoredCopy>, now: Long): List<Pair<StoredCopy, Holder>> =
-        copies.filter { it.facts != null && it.key != null }.flatMap { c -> c.holders.filter { it.state == Holder.WAITING && it.retryAt <= now }.map { c to it } }
+    /** reusing are the profiles to get a copy the device has now: their play is due, the copy's facts known, and they're on. */
+    fun reusing(copies: List<StoredCopy>, now: Long, active: (String) -> String?): List<Pair<StoredCopy, Holder>> =
+        copies.filter { it.facts != null && it.key != null }.flatMap { c ->
+            c.holders.filter { it.state == Holder.WAITING && it.retryAt <= now }.map { c to it }
+        }.filter { (c, h) -> active(c.origin) == h.profileId }
 
     /** nextTry is when something waiting is to be tried again (milliseconds), null for nothing. */
     fun nextTry(copies: List<StoredCopy>, now: Long): Long? =

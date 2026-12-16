@@ -101,7 +101,9 @@ Arguments: `profileId`, `titleIds` (500 at most).
 { "titles": { "title_movie_tmdb_603": { "state": "downloading", "percent": 42.5, "bytes": 1200000000, "totalBytes": 2800000000, "peer": false } } }
 ```
 
-A title the profile hasn't asked for isn't listed. `state`:
+A title the profile hasn't asked for isn't listed. A title it holds
+twice (another quality asked later) is given by the copy on the device,
+which `stored` plays, until it's deleted; else by the latest. `state`:
 
 | `state` | |
 |---------|--|

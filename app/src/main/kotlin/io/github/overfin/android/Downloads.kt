@@ -144,9 +144,14 @@ object Downloads {
     fun of(origin: String, profileId: String): List<StoredCopy> =
         copies.filter { it.origin == origin && it.holder(profileId)?.visible == true }.sortedByDescending { it.addedAt }
 
-    /** held is the copy of a title a profile holds, the latest. */
-    fun held(origin: String, profileId: String, titleId: String): StoredCopy? =
-        of(origin, profileId).firstOrNull { it.ask.titleId == titleId }
+    /**
+     * held is the copy of a title a profile holds: the latest it can play (on the device, its own), else the
+     * latest. A profile may hold two of a title (another quality asked later): the one on the device plays.
+     */
+    fun held(origin: String, profileId: String, titleId: String): StoredCopy? {
+        val mine = of(origin, profileId).filter { it.ask.titleId == titleId }
+        return mine.firstOrNull { it.complete && it.holder(profileId)?.state == Holder.HOLDING } ?: mine.firstOrNull()
+    }
 
     /** byId is a copy by its ID. */
     fun byId(id: String): StoredCopy? = copies.firstOrNull { it.id == id }
@@ -202,6 +207,13 @@ object Downloads {
     /** chose keeps the profile a server's site is on (its name when known). */
     fun chose(origin: String, profileId: String, name: String? = null) {
         val prefs = app.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        // Another profile on than the queue last saw: what waited for it can go (its plays are its own).
+        worker.execute {
+            if (activeAt[origin]?.second != profileId) {
+                activeAt.remove(origin)
+                pump()
+            }
+        }
         if (prefs.getString(PROFILE + origin, null) == profileId && name == null) return
         prefs.edit().putString(PROFILE + origin, profileId).apply { if (name != null) putString(PROFILE_NAME + origin, name) }.apply()
     }
@@ -212,6 +224,20 @@ object Downloads {
         val p = if (me.status == 200) me.json()?.optJSONObject("activeProfile") else null
         val id = p?.optString("id")
         if (id != null && Ids.opaque(id)) chose(origin, id, p.optString("name").take(100))
+    }
+
+    // The profile the session is on at a server now (GET /me), kept a few seconds (worker). A play is made
+    // by the session's profile: the app makes a profile's plays only while it's the one on, so that each
+    // download playback, and what's reported to it, is its holder's.
+    private val activeAt = HashMap<String, Pair<Long, String?>>()
+
+    private fun active(origin: String): String? {
+        val now = android.os.SystemClock.elapsedRealtime()
+        activeAt[origin]?.let { (at, id) -> if (now - at < ACTIVE_FOR) return id }
+        val me = ServerApi(origin).get("/me")
+        val id = if (me.status == 200) me.json()?.optJSONObject("activeProfile")?.optString("id")?.takeIf { Ids.opaque(it) } else null
+        activeAt[origin] = now to id
+        return id
     }
 
     // ---- What the site and the screens ask ----
@@ -351,12 +377,12 @@ object Downloads {
         if (watchingNow) return
         val now = System.currentTimeMillis()
         // Profiles getting a copy the device has: a play, then a stop at once.
-        Queue.reusing(copies, now).forEach { (c, h) -> reuse(c, h) }
+        Queue.reusing(copies, now, ::active).forEach { (c, h) -> reuse(c, h) }
         if (requirements().getNotMetRequirements(app) != 0) {
             notifyChanged()
             return
         }
-        val active = Queue.current(copies)
+        val active = Queue.current(copies, ::active)
         if (active != null) {
             if (active.retryAt > now) schedule(active.retryAt - now) else go(active)
         }
@@ -381,7 +407,8 @@ object Downloads {
         }
         when (d?.state) {
             Download.STATE_COMPLETED -> completed(key, d.bytesDownloaded)
-            Download.STATE_QUEUED, Download.STATE_DOWNLOADING, Download.STATE_RESTARTING -> Unit
+            // Media3 has it; after the app's restart its manager starts paused, until the service runs.
+            Download.STATE_QUEUED, Download.STATE_DOWNLOADING, Download.STATE_RESTARTING -> wake()
             else -> run(c)
         }
     }
@@ -390,12 +417,13 @@ object Downloads {
     private fun start(c0: StoredCopy) {
         var c = c0
         val api = ServerApi(c.origin)
-        val profile = c.live?.profileId?.takeIf { p -> c.holder(p)?.visible == true }
-            ?: c.visibleHolders.firstOrNull { it.state == Holder.HOLDING }?.profileId
-        if (profile == null) {
+        val holding = c.visibleHolders.filter { it.state == Holder.HOLDING }.map { it.profileId }
+        if (holding.isEmpty()) {
             put(dropMedia(c))
             return
         }
+        // The play is the session's profile's: one holding the copy (the queue chose it for that).
+        val profile = active(c.origin)?.takeIf { it in holding } ?: return
         val a = api.post("/playback", c.ask.playBody())
         if (a.status != 201 && a.status != 200) {
             val o = Refusal.of(a.status, a.type, a.detail)
@@ -453,14 +481,17 @@ object Downloads {
         val request = DownloadRequest.Builder(key, Uri.parse(Store.uri(key, facts.source)))
             .setMimeType(if (facts.hls) MimeTypes.APPLICATION_M3U8 else null)
             .build()
-        main.post {
-            manager.addDownload(request, Download.STOP_REASON_NONE)
-            if (watching > 0) manager.pauseDownloads()
-            try {
-                DownloadService.start(app, DownloadsService::class.java)
-            } catch (_: RuntimeException) {
-                // Out of sight, Android may refuse to start it: it starts the next time the app's open.
-            }
+        main.post { manager.addDownload(request, Download.STOP_REASON_NONE) }
+        wake()
+    }
+
+    // wake has Media3 fetch what it has (unless a title plays), in the service that keeps it going.
+    private fun wake() = main.post {
+        if (watching > 0) manager.pauseDownloads() else manager.resumeDownloads()
+        try {
+            DownloadService.start(app, DownloadsService::class.java)
+        } catch (_: RuntimeException) {
+            // Out of sight, Android may refuse to start it: it starts the next time the app's open.
         }
     }
 
@@ -635,7 +666,8 @@ object Downloads {
             }
             val nowS = System.currentTimeMillis() / 1000
             if (h.playbackId == null || Reports.renewalDue(h.playAt, nowS)) {
-                if (renewed || !renew(c, h)) return
+                // A fresh playback is its profile's: made while that profile is on (the reports wait till then).
+                if (renewed || active(c.origin) != profileId || !renew(c, h)) return
                 renewed = true
                 continue
             }
@@ -678,6 +710,9 @@ object Downloads {
 
     // GONE: a copy whose media is deleted, kept for its profiles' reports still to send.
     private const val GONE = "gone"
+
+    // How long the session's profile, once asked, is taken as it is.
+    private const val ACTIVE_FOR = 5_000L
 
     private fun dropMedia(c: StoredCopy): StoredCopy {
         stopLive(c)
