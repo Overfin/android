@@ -140,21 +140,28 @@ class NativePlayer(
     val active: Boolean get() = player != null
 
     // Only the server's own streams, asked by its own pages: the
-    // person's sign-in goes nowhere else.
+    // person's sign-in goes nowhere else. Or a copy of that server's kept
+    // on the device (Downloads: overfin-store://), read from the store.
     // startMs: where it starts (a resumed film): loaded from there, not
     // from 0 (a conversion asked at 0, then at the place, restarts the
     // server's twice).
     private fun load(url: String, autoplay: Boolean, startMs: Long) {
         val server = origin()
-        if (!Server.sameOrigin(url, server) || !Server.sameOrigin(web.url ?: "", server)) return
+        if (!Server.sameOrigin(web.url ?: "", server)) return
+        val stored = Downloads.playable(url, server)
+        if (stored == null && !Server.sameOrigin(url, server)) return
         stop()
-        val cookie = CookieManager.getInstance().getCookie(url)
-        // A conversion just started takes a few seconds to make its next
-        // segment: the server's answer is waited for longer than Media3's 8 s.
-        val http = DefaultHttpDataSource.Factory()
-            .setAllowCrossProtocolRedirects(false)
-            .setReadTimeoutMs(SEGMENT_WAIT)
-            .setDefaultRequestProperties(if (cookie != null) mapOf("Cookie" to cookie) else emptyMap())
+        val source = if (stored != null) {
+            Downloads.readFactory()
+        } else {
+            val cookie = CookieManager.getInstance().getCookie(url)
+            // A conversion just started takes a few seconds to make its next
+            // segment: the server's answer is waited for longer than Media3's 8 s.
+            DefaultHttpDataSource.Factory()
+                .setAllowCrossProtocolRedirects(false)
+                .setReadTimeoutMs(SEGMENT_WAIT)
+                .setDefaultRequestProperties(if (cookie != null) mapOf("Cookie" to cookie) else emptyMap())
+        }
         val item = MediaItem.Builder().setUri(url).apply {
             if (url.substringBefore('?').endsWith(".m3u8")) setMimeType(MimeTypes.APPLICATION_M3U8)
         }.build()
@@ -164,7 +171,7 @@ class NativePlayer(
         player = ExoPlayer.Builder(context, DefaultRenderersFactory(context).setEnableDecoderFallback(true)
             // The phone's decoders first, FFmpeg's for the rest.
             .setExtensionRendererMode(DefaultRenderersFactory.EXTENSION_RENDERER_MODE_ON))
-            .setMediaSourceFactory(DefaultMediaSourceFactory(context).setDataSourceFactory(TfdtFix.Factory(http)))
+            .setMediaSourceFactory(DefaultMediaSourceFactory(context).setDataSourceFactory(TfdtFix.Factory(source)))
             .setAudioAttributes(AudioAttributes.Builder().setUsage(C.USAGE_MEDIA).setContentType(C.AUDIO_CONTENT_TYPE_MOVIE).build(), true)
             .setHandleAudioBecomingNoisy(true)
             .build().apply {
@@ -178,6 +185,8 @@ class NativePlayer(
         // was here to report: the page hears it now, as a video that
         // plays by itself says "play" first.
         if (autoplay) report("play")
+        // Downloads wait while a title plays.
+        Downloads.watching(true)
         surface.visibility = View.VISIBLE
         // Around the picture, black, as a video's.
         root.setBackgroundColor(android.graphics.Color.BLACK)
@@ -189,6 +198,7 @@ class NativePlayer(
         val was = player
         player?.release()
         player = null
+        if (was != null) Downloads.watching(false)
         size = null
         title = ""
         artist = ""

@@ -1,0 +1,634 @@
+package io.github.overfin.android
+
+import org.json.JSONArray
+import org.json.JSONException
+import org.json.JSONObject
+import java.security.MessageDigest
+
+// What the app keeps of its downloads, and the rules it follows with them
+// (MSFP Media playing 6, through the server's POST /playback with purpose
+// download). Nothing here touches Android, so it's tested as it is.
+
+/** Ask is what a download asks of the server: a title's copy, and the delivery chosen in the site's dialog. */
+data class Ask(
+    val titleId: String,
+    val versionId: String,
+    // "file" (the copy as it is) or "transcode".
+    val delivery: String,
+    // A conversion's size: its height (optional) and bitrate (required: the space it takes is reckoned from it).
+    val maxHeight: Int? = null,
+    val maxBitrateKbps: Int? = null,
+    val audioTrack: String? = null,
+) {
+    val converted: Boolean get() = delivery == TRANSCODE
+
+    /** playBody is the play request: MSFP's, with Overfin's titleId. */
+    fun playBody(): JSONObject {
+        val body = JSONObject()
+            .put("titleId", titleId)
+            .put("purpose", "download")
+            .put("versionId", versionId)
+            .put("delivery", delivery)
+            .put("device", "Overfin for Android")
+        audioTrack?.let { body.put("audioTrack", it) }
+        if (converted) {
+            val t = JSONObject()
+            maxHeight?.let { t.put("maxHeight", it) }
+            maxBitrateKbps?.let { t.put("maxBitrateKbps", it) }
+            body.put("transcode", t)
+        }
+        return body
+    }
+
+    fun toJson(): JSONObject = JSONObject()
+        .put("titleId", titleId).put("versionId", versionId).put("delivery", delivery)
+        .putOpt("maxHeight", maxHeight).putOpt("maxBitrateKbps", maxBitrateKbps).putOpt("audioTrack", audioTrack)
+
+    companion object {
+        const val FILE = "file"
+        const val TRANSCODE = "transcode"
+        private val HEIGHTS = setOf(480, 720, 1080, 1440, 2160, 4320)
+
+        /** parse reads an ask from the site (or the store), null when any of it isn't of its form. */
+        fun parse(o: JSONObject): Ask? {
+            val titleId = o.optString("titleId")
+            val versionId = o.optString("versionId")
+            val delivery = o.optString("delivery")
+            if (!Ids.title(titleId) || !Ids.opaque(versionId)) return null
+            val audio = if (o.has("audioTrack") && !o.isNull("audioTrack")) o.optString("audioTrack") else null
+            if (audio != null && !Ids.audio(audio)) return null
+            return when (delivery) {
+                FILE -> if (o.has("maxHeight") || o.has("maxBitrateKbps")) null else Ask(titleId, versionId, FILE, audioTrack = audio)
+                TRANSCODE -> {
+                    val height = if (o.has("maxHeight")) o.optInt("maxHeight", -1) else null
+                    val kbps = o.optInt("maxBitrateKbps", -1)
+                    if (height != null && height !in HEIGHTS) return null
+                    if (kbps < 1000 || kbps % 1000 != 0 || kbps > 1_000_000) return null
+                    Ask(titleId, versionId, TRANSCODE, height, kbps, audio)
+                }
+                else -> null
+            }
+        }
+    }
+}
+
+/** Facts are what the server made for a download, from the play's answer: the store keys its pieces by them. */
+data class Facts(
+    val etag: String,
+    val method: String,
+    val protocol: String,
+    val audioTrack: String?,
+    val maxBitrateKbps: Int?,
+) {
+    val hls: Boolean get() = protocol == "hls"
+
+    /** source is the first piece's name: the playlist, or the file. */
+    val source: String get() = if (hls) "master.m3u8" else "file"
+
+    fun toJson(): JSONObject = JSONObject().put("etag", etag).put("method", method).put("protocol", protocol)
+        .putOpt("audioTrack", audioTrack).putOpt("maxBitrateKbps", maxBitrateKbps)
+
+    companion object {
+        fun fromJson(o: JSONObject) = Facts(
+            o.getString("etag"), o.getString("method"), o.getString("protocol"),
+            o.optStringOrNull("audioTrack"), o.optIntOrNull("maxBitrateKbps"),
+        )
+    }
+}
+
+/** Answer is a play's answer, as far as a download reads it (MSFP Media playing 2.3, checked as it says). */
+data class PlayAnswer(
+    val id: String,
+    val ticket: String,
+    val facts: Facts,
+    // The subtitle tracks served apart: id to form ("text" or "picture").
+    val subtitles: Map<String, String>,
+    val title: JSONObject?,
+) {
+    companion object {
+        /** parse reads an answer to ask; null when it breaks one of MSFP's musts (the caller then stops it and gives up). */
+        fun parse(text: String, ask: Ask): PlayAnswer? = try {
+            val o = JSONObject(text)
+            val id = o.getString("id")
+            val ticket = o.getString("ticket")
+            val protocol = o.getString("protocol")
+            val method = o.getString("method")
+            val etag = o.getString("etag")
+            val ok = Ids.opaque(id) && Ids.opaque(ticket) && Ids.opaque(etag) &&
+                (if (ask.converted) protocol == "hls" && method == "transcode" else protocol == "file" && method == "direct")
+            if (!ok) {
+                null
+            } else {
+                val audio = o.opt("audioTrack")
+                if (audio != null && audio != JSONObject.NULL && audio !is String) throw JSONException("audioTrack")
+                val kbps = o.opt("maxBitrateKbps")
+                if (kbps != null && kbps != JSONObject.NULL && kbps !is Int) throw JSONException("maxBitrateKbps")
+                val subs = LinkedHashMap<String, String>()
+                o.optJSONArray("subtitles")?.let { list ->
+                    for (i in 0 until list.length()) {
+                        val s = list.optJSONObject(i) ?: continue
+                        val sid = s.optString("id")
+                        val form = s.optString("form")
+                        if (Ids.subtitle(sid) && (form == "text" || form == "picture")) subs[sid] = form
+                    }
+                }
+                PlayAnswer(
+                    id, ticket,
+                    Facts(etag, method, protocol, (audio as? String)?.takeIf { Ids.audio(it) }, (kbps as? Int)?.takeIf { it in 0..10_000_000 }),
+                    subs, o.optJSONObject("title"),
+                )
+            }
+        } catch (_: JSONException) {
+            null
+        }
+    }
+}
+
+/** Report is a progress or a stop of a viewing of a stored copy, with its time (Unix seconds). */
+data class Report(val stop: Boolean, val positionMs: Long, val at: Long, val paused: Boolean = false) {
+    fun body(): JSONObject = JSONObject().put("positionMs", positionMs.coerceIn(0, 8_640_000_000)).put("at", at)
+        .apply { if (!stop && paused) put("paused", true) }
+
+    fun toJson(): JSONObject = JSONObject().put("stop", stop).put("positionMs", positionMs).put("at", at).put("paused", paused)
+
+    companion object {
+        fun fromJson(o: JSONObject) = Report(o.getBoolean("stop"), o.getLong("positionMs"), o.getLong("at"), o.optBoolean("paused"))
+    }
+}
+
+/**
+ * Holder is a profile holding a stored copy: its own download playback (MSFP's, for its reports), and what it
+ * still has to report. A profile other than the one that downloaded makes a play then a stop at once.
+ */
+data class Holder(
+    val profileId: String,
+    val state: String,
+    // Its download playback, and when it was played (Unix seconds): late reports are taken for 30 days after.
+    val playbackId: String? = null,
+    val playAt: Long = 0,
+    // Why it waits or was refused (Refusal's reasons), for the list.
+    val reason: String? = null,
+    // The other server's doing (a paired server's copy).
+    val peer: Boolean = false,
+    // When to try again (milliseconds), while it waits.
+    val retryAt: Long = 0,
+    val reports: List<Report> = emptyList(),
+    // Where its last viewing here was, to start from.
+    val positionMs: Long = 0,
+) {
+    /** visible says whether the profile sees the copy: not when it deleted it (kept until its reports are sent). */
+    val visible: Boolean get() = state != REMOVED
+
+    fun toJson(): JSONObject = JSONObject().put("profileId", profileId).put("state", state)
+        .putOpt("playbackId", playbackId).put("playAt", playAt).putOpt("reason", reason).put("peer", peer)
+        .put("retryAt", retryAt).put("positionMs", positionMs)
+        .put("reports", JSONArray().apply { reports.forEach { put(it.toJson()) } })
+
+    companion object {
+        /** HOLDING: the profile has the copy (or will, once it's downloaded). */
+        const val HOLDING = "holding"
+
+        /** WAITING: another profile's copy, which this one gets once its own play is answered. */
+        const val WAITING = "waiting"
+
+        /** REFUSED: the server refused this profile the copy; the list says why; no retry. */
+        const val REFUSED = "refused"
+
+        /** REMOVED: the profile deleted it; kept only until its reports are sent. */
+        const val REMOVED = "removed"
+
+        fun fromJson(o: JSONObject) = Holder(
+            o.getString("profileId"), o.getString("state"), o.optStringOrNull("playbackId"), o.optLong("playAt"),
+            o.optStringOrNull("reason"), o.optBoolean("peer"), o.optLong("retryAt"),
+            o.optJSONArray("reports")?.let { a -> (0 until a.length()).map { Report.fromJson(a.getJSONObject(it)) } } ?: emptyList(),
+            o.optLong("positionMs"),
+        )
+    }
+}
+
+/** Live is a download under way: its playback, its ticket (never logged), the profile that made it, and when. */
+data class Live(val playbackId: String, val ticket: String, val profileId: String, val playAt: Long) {
+    fun toJson(): JSONObject = JSONObject().put("playbackId", playbackId).put("ticket", ticket).put("profileId", profileId).put("playAt", playAt)
+
+    companion object {
+        fun fromJson(o: JSONObject) = Live(o.getString("playbackId"), o.getString("ticket"), o.getString("profileId"), o.getLong("playAt"))
+    }
+}
+
+/** TitleInfo is what the native screens show of a title: kept with its copy, for offline. */
+data class TitleInfo(
+    val name: String,
+    val kind: String,
+    val seriesName: String? = null,
+    val seasonNumber: Int? = null,
+    val episodeNumber: Int? = null,
+    val durationMs: Long = 0,
+    // The picture's address on the server, fetched once and kept beside the copy.
+    val image: String? = null,
+) {
+    fun toJson(): JSONObject = JSONObject().put("name", name).put("kind", kind).putOpt("seriesName", seriesName)
+        .putOpt("seasonNumber", seasonNumber).putOpt("episodeNumber", episodeNumber).put("durationMs", durationMs).putOpt("image", image)
+
+    companion object {
+        fun fromJson(o: JSONObject) = TitleInfo(
+            o.optString("name"), o.optString("kind"), o.optStringOrNull("seriesName"), o.optIntOrNull("seasonNumber"),
+            o.optIntOrNull("episodeNumber"), o.optLong("durationMs"), o.optStringOrNull("image"),
+        )
+
+        /** of reads a TitleSummary of the API (a title's page, or a play's answer's title). */
+        fun of(o: JSONObject, durationMs: Long): TitleInfo {
+            val images = o.optJSONObject("images")
+            val episode = o.optString("kind") == "episode"
+            val picture = (if (episode) images?.optJSONObject("thumb") ?: images?.optJSONObject("primary") else images?.optJSONObject("primary"))
+                ?.optString("url")?.takeIf { it.startsWith("/") && !it.startsWith("//") }
+            return TitleInfo(
+                o.optString("name").take(300), o.optString("kind").take(20), o.optJSONObject("series")?.optString("name")?.take(300),
+                o.optIntOrNull("seasonNumber"), o.optIntOrNull("episodeNumber"),
+                if (durationMs > 0) durationMs else o.optLong("durationMs"), picture,
+            )
+        }
+    }
+}
+
+/** SubTrack is a subtitle track kept with a copy: the copy's own description (as MSFP gives it), and how it's served. */
+data class SubTrack(val id: String, val form: String, val track: JSONObject, val parts: Int, val stored: Boolean = false) {
+    val forced: Boolean get() = track.optBoolean("forced")
+
+    fun toJson(): JSONObject = JSONObject().put("id", id).put("form", form).put("track", track).put("parts", parts).put("stored", stored)
+
+    companion object {
+        fun fromJson(o: JSONObject) = SubTrack(o.getString("id"), o.getString("form"), o.getJSONObject("track"), o.getInt("parts"), o.optBoolean("stored"))
+    }
+}
+
+/** StoredCopy is a copy on this device (or on its way), and the profiles holding it. */
+data class StoredCopy(
+    val id: String,
+    val origin: String,
+    val ask: Ask,
+    // The subtitle tracks asked for (forced ones are added).
+    val subtitlesAsked: List<String>,
+    val title: TitleInfo,
+    // The copy as the title's page lists it, for its size, length and tracks.
+    val copy: JSONObject,
+    val state: String,
+    val addedAt: Long,
+    // The pieces' key (Store.key), once the server answered; with the facts it's made of.
+    val key: String? = null,
+    val facts: Facts? = null,
+    val live: Live? = null,
+    val holders: List<Holder> = emptyList(),
+    val subtitles: List<SubTrack> = emptyList(),
+    val subtitlesDone: Boolean = false,
+    // Why it's paused: by hand (USER), or for want of space (SPACE).
+    val pause: String? = null,
+    // Why it waits (Refusal's reasons), or why it was refused; with whose doing.
+    val reason: String? = null,
+    val peer: Boolean = false,
+    val retryAt: Long = 0,
+    val tries: Int = 0,
+    // What it takes on the device: reckoned before, measured once complete.
+    val expectedBytes: Long = 0,
+    val bytes: Long = 0,
+) {
+    val complete: Boolean get() = state == COMPLETE
+    val visibleHolders: List<Holder> get() = holders.filter { it.visible }
+
+    fun holder(profileId: String): Holder? = holders.firstOrNull { it.profileId == profileId }
+
+    fun withHolder(h: Holder): StoredCopy =
+        copy(holders = if (holders.any { it.profileId == h.profileId }) holders.map { if (it.profileId == h.profileId) h else it } else holders + h)
+
+    /** audioTracks are the copy's audio tracks this download holds: every one of a file, the one converted. */
+    fun audioTracks(): List<JSONObject> {
+        val all = copy.optJSONArray("audioTracks")?.let { a -> (0 until a.length()).mapNotNull { a.optJSONObject(it) } } ?: emptyList()
+        if (!ask.converted) return all
+        val id = facts?.audioTrack ?: ask.audioTrack
+        return listOfNotNull(all.firstOrNull { it.optString("id") == id } ?: all.firstOrNull { it.optBoolean("default") } ?: all.firstOrNull())
+    }
+
+    fun toJson(): JSONObject = JSONObject()
+        .put("id", id).put("origin", origin).put("ask", ask.toJson())
+        .put("subtitlesAsked", JSONArray(subtitlesAsked)).put("title", title.toJson()).put("copy", copy)
+        .put("state", state).put("addedAt", addedAt).putOpt("key", key).putOpt("facts", facts?.toJson())
+        .putOpt("live", live?.toJson())
+        .put("holders", JSONArray().apply { holders.forEach { put(it.toJson()) } })
+        .put("subtitles", JSONArray().apply { subtitles.forEach { put(it.toJson()) } })
+        .put("subtitlesDone", subtitlesDone).putOpt("pause", pause).putOpt("reason", reason).put("peer", peer)
+        .put("retryAt", retryAt).put("tries", tries).put("expectedBytes", expectedBytes).put("bytes", bytes)
+
+    companion object {
+        const val QUEUED = "queued"
+        const val DOWNLOADING = "downloading"
+        const val COMPLETE = "complete"
+        const val REFUSED = "refused"
+
+        const val USER = "user"
+        const val SPACE = "space"
+
+        fun fromJson(o: JSONObject): StoredCopy? {
+            val ask = Ask.parse(o.getJSONObject("ask")) ?: return null
+            return StoredCopy(
+                o.getString("id"), o.getString("origin"), ask,
+                o.optJSONArray("subtitlesAsked")?.let { a -> (0 until a.length()).map { a.getString(it) } } ?: emptyList(),
+                TitleInfo.fromJson(o.getJSONObject("title")), o.getJSONObject("copy"),
+                o.getString("state"), o.getLong("addedAt"), o.optStringOrNull("key"),
+                o.optJSONObject("facts")?.let { Facts.fromJson(it) }, o.optJSONObject("live")?.let { Live.fromJson(it) },
+                o.optJSONArray("holders")?.let { a -> (0 until a.length()).map { Holder.fromJson(a.getJSONObject(it)) } } ?: emptyList(),
+                o.optJSONArray("subtitles")?.let { a -> (0 until a.length()).map { SubTrack.fromJson(a.getJSONObject(it)) } } ?: emptyList(),
+                o.optBoolean("subtitlesDone"), o.optStringOrNull("pause"), o.optStringOrNull("reason"), o.optBoolean("peer"),
+                o.optLong("retryAt"), o.optInt("tries"), o.optLong("expectedBytes"), o.optLong("bytes"),
+            )
+        }
+
+        /** encode writes the whole store; decode reads it back, dropping what it can't read. */
+        fun encode(copies: List<StoredCopy>): String =
+            JSONObject().put("version", 1).put("copies", JSONArray().apply { copies.forEach { put(it.toJson()) } }).toString()
+
+        fun decode(text: String?): List<StoredCopy> {
+            if (text.isNullOrEmpty()) return emptyList()
+            return try {
+                val a = JSONObject(text).getJSONArray("copies")
+                (0 until a.length()).mapNotNull {
+                    try {
+                        fromJson(a.getJSONObject(it))
+                    } catch (_: JSONException) {
+                        null
+                    }
+                }
+            } catch (_: JSONException) {
+                emptyList()
+            }
+        }
+    }
+}
+
+/** Ids checks what comes from the page or the server before it's used in an address or kept. */
+object Ids {
+    private val OPAQUE = Regex("^[A-Za-z0-9_-]{1,64}$")
+    private val TITLE = Regex("^[A-Za-z0-9_-]{1,126}$")
+    private val AUDIO = Regex("^a(0|[1-9][0-9]{0,2})$")
+    private val SUBTITLE = Regex("^s(0|[1-9][0-9]{0,2})$")
+
+    fun opaque(s: String) = OPAQUE.matches(s)
+    fun title(s: String) = TITLE.matches(s)
+    fun audio(s: String) = AUDIO.matches(s)
+    fun subtitle(s: String) = SUBTITLE.matches(s)
+}
+
+/** Store names the pieces of stored copies: by what they are, never by the address they came from. */
+object Store {
+    /** SCHEME is the stored pieces' addresses' (overfin-store://<key>/<piece>), which the player and the downloader read. */
+    const val SCHEME = "overfin-store"
+    private val KEY = Regex("^[0-9a-f]{32}$")
+    private val PIECE = Regex("^[A-Za-z0-9._-]{1,64}$")
+
+    /**
+     * key is the stored copy's key: its server, the copy's etag and the delivery the server made (the answer's
+     * method, protocol, audio and bitrate cap, the height asked: the answer doesn't say it). A new play past 24
+     * hours, a restart or a pause gives new addresses for the same pieces, never a new key; an answer whose facts
+     * differ does.
+     */
+    fun key(origin: String, facts: Facts, ask: Ask): String {
+        val text = listOf(origin, facts.etag, facts.method, facts.protocol, facts.audioTrack ?: "", effectiveCap(ask, facts)?.toString() ?: "", ask.maxHeight?.toString() ?: "")
+            .joinToString("\n")
+        val hash = MessageDigest.getInstance("SHA-256").digest(text.toByteArray())
+        return hash.take(16).joinToString("") { "%02x".format(it) }
+    }
+
+    fun uri(key: String, piece: String) = "$SCHEME://$key/$piece"
+
+    /** parse reads a stored piece's address: its key and piece, null for any other. */
+    fun parse(uri: String): Pair<String, String>? {
+        if (!uri.startsWith("$SCHEME://")) return null
+        val rest = uri.substring(SCHEME.length + 3)
+        val key = rest.substringBefore('/')
+        val piece = rest.substringAfter('/', "")
+        if (!KEY.matches(key) || !PIECE.matches(piece) || piece == "." || piece == "..") return null
+        return key to piece
+    }
+
+    /** streamUrl is the server's address of a piece under a ticket. */
+    fun streamUrl(origin: String, ticket: String, piece: String) = "$origin/api/v1/stream/$ticket/$piece"
+
+    /** effectiveCap is a conversion's bitrate cap: the lower of the one asked and the answer's. */
+    fun effectiveCap(ask: Ask, facts: Facts): Int? = listOfNotNull(ask.maxBitrateKbps, facts.maxBitrateKbps).minOrNull()?.takeIf { ask.converted }
+}
+
+/**
+ * Refusal reads the server's refusals of a play, as MSFP Media playing 2.5 says: busy now (the download waits
+ * and tries again), or not available (refused for good: no retry, the list says so).
+ */
+object Refusal {
+    /** Reasons, for the downloads list. */
+    const val LIMIT = "limit"
+    const val BUSY = "busy"
+    const val SIGN_IN = "signin"
+    const val UNAVAILABLE = "unavailable"
+    const val QUALITY = "quality"
+    const val CHANGED = "changed"
+
+    data class Outcome(val retry: Boolean, val reason: String, val peer: Boolean)
+
+    /** of reads a refusal: its status (0, no answer), its problem type and detail. */
+    fun of(status: Int, type: String?, detail: String?): Outcome {
+        val peer = detail == "peer"
+        return when {
+            status == 401 -> Outcome(true, SIGN_IN, false)
+            status == 409 && (type == "delivery-refused" || type == "target-refused") -> Outcome(false, QUALITY, peer)
+            status == 409 && type == "not-playable" -> Outcome(false, UNAVAILABLE, peer)
+            status == 409 && type == "stream-limit-reached" -> Outcome(true, LIMIT, peer)
+            status == 409 -> Outcome(true, BUSY, peer) // any other type, or none: busy now
+            status == 400 || status == 404 || status == 500 -> Outcome(false, UNAVAILABLE, peer)
+            status == 410 && type == "gone" -> Outcome(false, UNAVAILABLE, peer)
+            else -> Outcome(true, BUSY, peer) // 410 (ended while it started), 429, 503, no answer
+        }
+    }
+
+    /** backoff is how long to wait before trying again, after tries failed ones. */
+    fun backoff(tries: Int): Long = when {
+        tries <= 1 -> 60_000L
+        tries <= 3 -> 5 * 60_000L
+        else -> 15 * 60_000L
+    }
+}
+
+/** Queue says what the downloads do next: one copy at a time, the one under way, else the oldest waiting. */
+object Queue {
+    /** current is the copy to work on now: under way and not paused, else the first asked of those waiting. */
+    fun current(copies: List<StoredCopy>): StoredCopy? =
+        copies.firstOrNull { it.state == StoredCopy.DOWNLOADING && it.pause == null }
+            ?: copies.filter { it.state == StoredCopy.QUEUED && it.pause == null }.minByOrNull { it.addedAt }
+
+    /** reusing are the profiles to get a copy the device has now: their play is due, and the copy's facts known. */
+    fun reusing(copies: List<StoredCopy>, now: Long): List<Pair<StoredCopy, Holder>> =
+        copies.filter { it.facts != null && it.key != null }.flatMap { c -> c.holders.filter { it.state == Holder.WAITING && it.retryAt <= now }.map { c to it } }
+
+    /** nextTry is when something waiting is to be tried again (milliseconds), null for nothing. */
+    fun nextTry(copies: List<StoredCopy>, now: Long): Long? =
+        copies.flatMap { c ->
+            (if (c.state == StoredCopy.QUEUED || c.state == StoredCopy.DOWNLOADING) listOf(c.retryAt) else emptyList()) +
+                c.holders.filter { it.state == Holder.WAITING }.map { it.retryAt }
+        }.filter { it > now }.minOrNull()
+}
+
+/** Reports orders and keeps what a profile watched of a stored copy until the server has it. */
+object Reports {
+    /** RENEW_BEFORE is how long before the 30 days are over a fresh download playback is made. */
+    const val RENEW_BEFORE = 3_600L
+
+    /** LATE_FOR is how long after a download's play its late reports are taken (MSFP Media playing 6). */
+    const val LATE_FOR = 30 * 86_400L
+
+    /**
+     * added puts r in order of its time: MSFP keeps the latest of a playback and ignores an older one, so the
+     * reports go in the order of their at. Progress between two stops says less than the last: a progress
+     * replaces a progress just before it; stops are all kept (each one ends a viewing).
+     */
+    fun added(reports: List<Report>, r: Report): List<Report> {
+        val list = reports.toMutableList()
+        var i = list.size
+        while (i > 0 && list[i - 1].at > r.at) i--
+        if (!r.stop && i > 0 && !list[i - 1].stop) {
+            list[i - 1] = r
+        } else {
+            list.add(i, r)
+        }
+        return list
+    }
+
+    /** renewalDue says whether a playback played at playAt (Unix seconds) needs a fresh one before reports are sent. */
+    fun renewalDue(playAt: Long, now: Long): Boolean = playAt <= 0 || now >= playAt + LATE_FOR - RENEW_BEFORE
+
+    /** Sent says what the server's answer to a report means. */
+    enum class Sent { DONE, RENEW, DROP, LATER }
+
+    fun sent(status: Int): Sent = when (status) {
+        200, 204 -> Sent.DONE
+        // Unknown or over: past its 30 days, or forgotten.
+        404, 410 -> Sent.RENEW
+        // Malformed, or an at out of its bounds: it never will be taken.
+        400 -> Sent.DROP
+        else -> Sent.LATER
+    }
+}
+
+/** Space reckons what a download takes on the device. */
+object Space {
+    // A conversion's audio comes on top of the video's cap: its most, for any channels.
+    const val AUDIO_KBPS = 512
+
+    // The container's share, and what a download needs besides.
+    private const val MARGIN = 1.05
+    private const val EXTRA = 8L shl 20
+
+    /** need is a download's size: a file's exactly; a conversion's upper bound, from its cap and the title's length. */
+    fun need(ask: Ask, copySize: Long, durationMs: Long, answerCapKbps: Int? = null): Long {
+        if (!ask.converted) return copySize + EXTRA
+        val kbps = listOfNotNull(ask.maxBitrateKbps, answerCapKbps).minOrNull() ?: return Long.MAX_VALUE
+        val bytes = (kbps + AUDIO_KBPS).toDouble() * 1000 / 8 * (durationMs / 1000.0) * MARGIN
+        return bytes.toLong() + EXTRA
+    }
+}
+
+/** Facts' comparison for a profile getting a copy the device already has. */
+object Reuse {
+    /** Verdict: the stored copy is what the server would make now, or it changed, or it'd make less. */
+    enum class Verdict { SAME, CHANGED, LOWER }
+
+    fun verdict(stored: Facts, ask: Ask, answer: Facts): Verdict {
+        if (answer.etag != stored.etag) return Verdict.CHANGED
+        if (answer.method != stored.method || answer.protocol != stored.protocol || answer.audioTrack != stored.audioTrack) return Verdict.LOWER
+        if (ask.converted) {
+            val had = Store.effectiveCap(ask, stored) ?: Int.MAX_VALUE
+            val now = Store.effectiveCap(ask, answer) ?: Int.MAX_VALUE
+            if (now < had) return Verdict.LOWER
+        }
+        return Verdict.SAME
+    }
+}
+
+/** Subtitles' stretches (MSFP Media fetching 1): 120 seconds of the copy each, from 0. */
+object Stretches {
+    const val SECONDS = 120
+
+    fun count(durationMs: Long): Int = maxOf(1, ((durationMs + SECONDS * 1000L - 1) / (SECONDS * 1000L)).toInt())
+}
+
+/**
+ * PgsSets splits stored PGS stretches into display sets: each segment's 13-byte header (PG, times, type, size)
+ * becomes the 3-byte one Matroska's PGS has (type, size), which Media3's parser reads. A set is timed by its
+ * presentation segment's time; stretches overlap, so a set already met (by its time) is dropped.
+ */
+object PgsSets {
+    data class DisplaySet(val ptsUs: Long, val data: ByteArray)
+
+    fun split(stretches: List<ByteArray>): List<DisplaySet> {
+        val seen = HashSet<Long>()
+        val out = ArrayList<DisplaySet>()
+        for (part in stretches) {
+            var i = 0
+            var current: java.io.ByteArrayOutputStream? = null
+            var pts = -1L
+            while (i + 13 <= part.size) {
+                if (part[i] != 'P'.code.toByte() || part[i + 1] != 'G'.code.toByte()) break
+                val segPts = ((part[i + 2].toLong() and 0xff) shl 24) or ((part[i + 3].toLong() and 0xff) shl 16) or
+                    ((part[i + 4].toLong() and 0xff) shl 8) or (part[i + 5].toLong() and 0xff)
+                val type = part[i + 10].toInt() and 0xff
+                val size = ((part[i + 11].toInt() and 0xff) shl 8) or (part[i + 12].toInt() and 0xff)
+                if (i + 13 + size > part.size) break
+                if (type == 0x16) {
+                    current = java.io.ByteArrayOutputStream()
+                    pts = segPts
+                }
+                current?.write(part, i + 10, 3 + size)
+                if (type == 0x80 && current != null) {
+                    val us = pts * 1000 / 90
+                    if (seen.add(us)) out.add(DisplaySet(us, current.toByteArray()))
+                    current = null
+                }
+                i += 13 + size
+            }
+        }
+        out.sortBy { it.ptsUs }
+        return out
+    }
+}
+
+/** Bridge reads the site's calls to the app's downloads (docs/downloads-bridge.md). */
+data class BridgeCall(val id: String, val method: String, val args: JSONObject) {
+    val profileId: String? get() = args.optString("profileId").takeIf { Ids.opaque(it) }
+
+    companion object {
+        val METHODS = setOf("info", "download", "held", "open", "stored", "subtitle", "pictures", "report")
+
+        /** parse reads a call; null for one not of its form (then nothing answers). */
+        fun parse(text: String): BridgeCall? {
+            if (text.length > 64 * 1024) return null
+            return try {
+                val o = JSONObject(text)
+                val id = o.optString("id")
+                val method = o.optString("method")
+                if (!Ids.opaque(id) || method !in METHODS) return null
+                BridgeCall(id, method, o.optJSONObject("args") ?: JSONObject())
+            } catch (_: JSONException) {
+                null
+            }
+        }
+
+        /**
+         * allowed says whether a page may use the bridge: only the server's own (its scheme, host and port), never
+         * another site the view went to (an outside sign-in), nor a page of no address.
+         */
+        fun allowed(pageUrl: String?, origin: String): Boolean = pageUrl != null && Server.sameOrigin(pageUrl, origin)
+
+        /** script is what has the page hear a message: JSON, with what old engines take as a line's end escaped. */
+        fun script(message: JSONObject): String =
+            "window.__overfinDownloads && window.__overfinDownloads(" +
+                message.toString().replace("\u2028", "\\u2028").replace("\u2029", "\\u2029") + ");"
+    }
+}
+
+fun JSONObject.optStringOrNull(name: String): String? = if (has(name) && !isNull(name)) optString(name) else null
+
+fun JSONObject.optIntOrNull(name: String): Int? = if (has(name) && !isNull(name) && opt(name) is Number) optInt(name) else null

@@ -1,0 +1,370 @@
+package io.github.overfin.android
+
+import org.json.JSONArray
+import org.json.JSONObject
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import java.io.ByteArrayOutputStream
+
+class DownloadModelTest {
+    private val origin = "https://media.example.org"
+    private val file = Ask("title_movie_tmdb_603", "c1", Ask.FILE)
+    private val conversion = Ask("title_movie_tmdb_603", "c1", Ask.TRANSCODE, maxHeight = 1080, maxBitrateKbps = 8000, audioTrack = "a1")
+    private val facts = Facts("etag1", "transcode", "hls", "a1", 8000)
+
+    // ---- What the site asks ----
+
+    @Test
+    fun anAskIsReadOnlyWhenEachPartIsOfItsForm() {
+        assertEquals(file, Ask.parse(JSONObject("""{"titleId":"title_movie_tmdb_603","versionId":"c1","delivery":"file"}""")))
+        assertEquals(conversion, Ask.parse(conversion.toJson()))
+        // A conversion names its bitrate: the space it takes is reckoned from it.
+        assertNull(Ask.parse(JSONObject("""{"titleId":"t1","versionId":"c1","delivery":"transcode","maxHeight":720}""")))
+        assertNull(Ask.parse(JSONObject("""{"titleId":"t1","versionId":"c1","delivery":"transcode","maxBitrateKbps":1500}""")))
+        assertNull(Ask.parse(JSONObject("""{"titleId":"t1","versionId":"c1","delivery":"transcode","maxHeight":700,"maxBitrateKbps":2000}""")))
+        // A file is the copy as it is: no size.
+        assertNull(Ask.parse(JSONObject("""{"titleId":"t1","versionId":"c1","delivery":"file","maxHeight":720}""")))
+        assertNull(Ask.parse(JSONObject("""{"titleId":"t1","versionId":"c1","delivery":"remux"}""")))
+        assertNull(Ask.parse(JSONObject("""{"titleId":"../me","versionId":"c1","delivery":"file"}""")))
+        assertNull(Ask.parse(JSONObject("""{"titleId":"t1","versionId":"c 1","delivery":"file"}""")))
+        assertNull(Ask.parse(JSONObject("""{"titleId":"t1","versionId":"c1","delivery":"file","audioTrack":"x1"}""")))
+    }
+
+    @Test
+    fun aDownloadsPlayIsMsfpsWithPurposeDownload() {
+        val body = conversion.playBody()
+        assertEquals("download", body.getString("purpose"))
+        assertEquals("transcode", body.getString("delivery"))
+        assertEquals(1080, body.getJSONObject("transcode").getInt("maxHeight"))
+        assertEquals(8000, body.getJSONObject("transcode").getInt("maxBitrateKbps"))
+        assertEquals("a1", body.getString("audioTrack"))
+        assertFalse(file.playBody().has("transcode"))
+        assertFalse(body.has("startPositionMs"))
+    }
+
+    // ---- The server's answer ----
+
+    private fun answer(protocol: String, method: String, extra: String = "") =
+        """{"id":"play_1","ticket":"T0k3n","protocol":"$protocol","method":"$method","etag":"etag1","positionMs":0,"versionId":"c1"$extra}"""
+
+    @Test
+    fun anAnswerIsCheckedAsMsfpSays() {
+        val a = PlayAnswer.parse(answer("hls", "transcode", ""","audioTrack":"a1","maxBitrateKbps":8000,"subtitles":[{"id":"s2","form":"text"},{"id":"s3","form":"picture"},{"id":"bad","form":"text"},{"id":"s4","form":"other"}]"""), conversion)!!
+        assertEquals("play_1", a.id)
+        assertEquals(facts, a.facts)
+        assertEquals(mapOf("s2" to "text", "s3" to "picture"), a.subtitles)
+        assertNotNull(PlayAnswer.parse(answer("file", "direct"), file))
+        // Another delivery than the one asked, or IDs not of their form: refused.
+        assertNull(PlayAnswer.parse(answer("hls", "transcode"), file))
+        assertNull(PlayAnswer.parse(answer("file", "direct"), conversion))
+        assertNull(PlayAnswer.parse(answer("hls", "transcode").replace("play_1", "play/1"), conversion))
+        assertNull(PlayAnswer.parse(answer("hls", "transcode", ""","audioTrack":3"""), conversion))
+        assertNull(PlayAnswer.parse("not json", conversion))
+        // An audio track of another form is only cleared.
+        assertNull(PlayAnswer.parse(answer("hls", "transcode", ""","audioTrack":"x""""), conversion)!!.facts.audioTrack)
+    }
+
+    // ---- Store keys ----
+
+    @Test
+    fun piecesAreKeyedByWhatTheyAreNotWhereTheyCameFrom() {
+        val key = Store.key(origin, facts, conversion)
+        assertTrue(Regex("^[0-9a-f]{32}$").matches(key))
+        // A new play (another ticket, another playback) gives the same facts: the same key.
+        assertEquals(key, Store.key(origin, facts.copy(), conversion))
+        // Anything the server made otherwise starts over.
+        assertNotEquals(key, Store.key(origin, facts.copy(etag = "etag2"), conversion))
+        assertNotEquals(key, Store.key(origin, facts.copy(audioTrack = "a2"), conversion))
+        assertNotEquals(key, Store.key(origin, facts.copy(maxBitrateKbps = 4000), conversion))
+        assertNotEquals(key, Store.key(origin, facts, conversion.copy(maxHeight = 720)))
+        assertNotEquals(key, Store.key("https://other.example.org", facts, conversion))
+        // A cap above the one asked changes nothing: the lower one applies.
+        assertEquals(key, Store.key(origin, facts.copy(maxBitrateKbps = 20000), conversion))
+    }
+
+    @Test
+    fun storedAddressesAreReadStrictly() {
+        val key = Store.key(origin, facts, conversion)
+        assertEquals(key to "master.m3u8", Store.parse(Store.uri(key, "master.m3u8")))
+        assertEquals(key to "seg-12.mp4", Store.parse(Store.uri(key, "seg-12.mp4")))
+        assertNull(Store.parse("https://media.example.org/api/v1/stream/T/file"))
+        assertNull(Store.parse("overfin-store://$key/../state.json"))
+        assertNull(Store.parse("overfin-store://$key/a/b"))
+        assertNull(Store.parse("overfin-store://$key/.."))
+        assertNull(Store.parse("overfin-store://NOTAKEY/file"))
+        assertEquals("$origin/api/v1/stream/T0k3n/file", Store.streamUrl(origin, "T0k3n", "file"))
+    }
+
+    // ---- Refusals ----
+
+    @Test
+    fun refusalsAreReadAsMsfpSays() {
+        assertEquals(Refusal.Outcome(true, Refusal.LIMIT, false), Refusal.of(409, "stream-limit-reached", null))
+        assertEquals(Refusal.Outcome(true, Refusal.LIMIT, true), Refusal.of(409, "stream-limit-reached", "peer"))
+        assertEquals(Refusal.Outcome(true, Refusal.BUSY, false), Refusal.of(503, "server-busy", null))
+        assertEquals(Refusal.Outcome(true, Refusal.BUSY, true), Refusal.of(503, "server-busy", "peer"))
+        assertEquals(Refusal.Outcome(true, Refusal.BUSY, false), Refusal.of(0, null, null))
+        assertEquals(Refusal.Outcome(true, Refusal.BUSY, false), Refusal.of(429, "rate-limited", null))
+        assertEquals(Refusal.Outcome(true, Refusal.BUSY, false), Refusal.of(409, "something-new", null))
+        assertEquals(Refusal.Outcome(true, Refusal.BUSY, false), Refusal.of(409, null, null))
+        assertEquals(Refusal.Outcome(true, Refusal.SIGN_IN, false), Refusal.of(401, "not-authenticated", null))
+        assertEquals(Refusal.Outcome(false, Refusal.QUALITY, false), Refusal.of(409, "delivery-refused", "original-file-off"))
+        assertEquals(Refusal.Outcome(false, Refusal.QUALITY, true), Refusal.of(409, "target-refused", "peer"))
+        assertEquals(Refusal.Outcome(false, Refusal.UNAVAILABLE, false), Refusal.of(409, "not-playable", null))
+        assertEquals(Refusal.Outcome(false, Refusal.UNAVAILABLE, false), Refusal.of(404, "not-found", null))
+        assertEquals(Refusal.Outcome(false, Refusal.UNAVAILABLE, true), Refusal.of(404, "not-found", "peer"))
+        assertEquals(Refusal.Outcome(false, Refusal.UNAVAILABLE, false), Refusal.of(400, "invalid-request", null))
+        assertEquals(Refusal.Outcome(false, Refusal.UNAVAILABLE, false), Refusal.of(500, "internal", null))
+        assertEquals(Refusal.Outcome(true, Refusal.BUSY, false), Refusal.of(410, "playback-taken-over", null))
+        assertTrue(Refusal.backoff(1) < Refusal.backoff(3))
+        assertTrue(Refusal.backoff(3) < Refusal.backoff(10))
+    }
+
+    // ---- Reports ----
+
+    @Test
+    fun reportsGoInTheOrderOfTheirTime() {
+        var list = emptyList<Report>()
+        list = Reports.added(list, Report(false, 1_000, 100))
+        list = Reports.added(list, Report(true, 5_000, 300))
+        // Offline ones sent late, older than one already kept: put before it.
+        list = Reports.added(list, Report(true, 3_000, 200))
+        assertEquals(listOf(100L, 200L, 300L), list.map { it.at })
+        // A progress after a progress says only the last.
+        list = Reports.added(list, Report(false, 6_000, 400))
+        list = Reports.added(list, Report(false, 7_000, 460))
+        assertEquals(listOf(100L, 200L, 300L, 460L), list.map { it.at })
+        assertEquals(7_000L, list.last().positionMs)
+        // Stops are all kept: each ends a viewing.
+        list = Reports.added(list, Report(true, 8_000, 500))
+        list = Reports.added(list, Report(true, 8_000, 501))
+        assertEquals(listOf(100L, 200L, 300L, 460L, 500L, 501L), list.map { it.at })
+        // An online one (now) goes after what waits from offline.
+        list = Reports.added(list, Report(false, 100, 10_000))
+        assertEquals(10_000L, list.last().at)
+    }
+
+    @Test
+    fun aReportsBodyCarriesItsTime() {
+        val body = Report(false, 42_000, 1_700_000_000, paused = true).body()
+        assertEquals(1_700_000_000L, body.getLong("at"))
+        assertEquals(42_000L, body.getLong("positionMs"))
+        assertTrue(body.getBoolean("paused"))
+        assertFalse(Report(true, 1, 2, paused = true).body().has("paused"))
+    }
+
+    @Test
+    fun pastThirtyDaysAFreshDownloadPlaybackComesFirst() {
+        val play = 1_700_000_000L
+        assertFalse(Reports.renewalDue(play, play))
+        assertFalse(Reports.renewalDue(play, play + 29 * 86_400))
+        assertTrue(Reports.renewalDue(play, play + 30 * 86_400 - 3_600))
+        assertTrue(Reports.renewalDue(play, play + 31 * 86_400))
+        // None yet (or forgotten): one is made.
+        assertTrue(Reports.renewalDue(0, play))
+        assertEquals(Reports.Sent.DONE, Reports.sent(204))
+        assertEquals(Reports.Sent.RENEW, Reports.sent(410))
+        assertEquals(Reports.Sent.RENEW, Reports.sent(404))
+        assertEquals(Reports.Sent.DROP, Reports.sent(400))
+        assertEquals(Reports.Sent.LATER, Reports.sent(503))
+        assertEquals(Reports.Sent.LATER, Reports.sent(0))
+        assertEquals(Reports.Sent.LATER, Reports.sent(401))
+    }
+
+    // ---- Space ----
+
+    @Test
+    fun aDownloadsSizeIsReckonedBeforeIt() {
+        val extra = 8L shl 20
+        assertEquals(4_000_000_000L + extra, Space.need(file, 4_000_000_000L, 7_200_000))
+        // A conversion's upper bound: its cap and the audio's, for its length, plus the container.
+        val two = Space.need(conversion, 0, 7_200_000)
+        assertEquals(((8000 + Space.AUDIO_KBPS) * 1000.0 / 8 * 7200 * 1.05).toLong() + extra, two)
+        // The answer's cap, when lower, is used instead.
+        assertTrue(Space.need(conversion, 0, 7_200_000, 4000) < two)
+        assertEquals(two, Space.need(conversion, 0, 7_200_000, 20000))
+    }
+
+    // ---- A second profile ----
+
+    @Test
+    fun aSecondProfileGetsTheStoredCopyOnlyAsTheServerWouldMakeIt() {
+        assertEquals(Reuse.Verdict.SAME, Reuse.verdict(facts, conversion, facts))
+        assertEquals(Reuse.Verdict.SAME, Reuse.verdict(facts, conversion, facts.copy(maxBitrateKbps = 20000)))
+        assertEquals(Reuse.Verdict.CHANGED, Reuse.verdict(facts, conversion, facts.copy(etag = "etag2")))
+        // The cap lowered since: it'd get less, so not the stored copy.
+        assertEquals(Reuse.Verdict.LOWER, Reuse.verdict(facts, conversion, facts.copy(maxBitrateKbps = 4000)))
+        assertEquals(Reuse.Verdict.LOWER, Reuse.verdict(facts, conversion, facts.copy(audioTrack = "a2")))
+        val asIs = Facts("etag1", "direct", "file", null, null)
+        assertEquals(Reuse.Verdict.SAME, Reuse.verdict(asIs, file, asIs.copy(maxBitrateKbps = 4000)))
+    }
+
+    // ---- Subtitles ----
+
+    @Test
+    fun stretchesCoverTheCopy() {
+        assertEquals(1, Stretches.count(0))
+        assertEquals(1, Stretches.count(120_000))
+        assertEquals(2, Stretches.count(120_001))
+        assertEquals(60, Stretches.count(7_200_000))
+    }
+
+    private fun segment(out: ByteArrayOutputStream, pts90k: Long, type: Int, payload: ByteArray) {
+        out.write('P'.code)
+        out.write('G'.code)
+        for (shift in listOf(24, 16, 8, 0)) out.write((pts90k shr shift).toInt() and 0xff)
+        repeat(4) { out.write(0) }
+        out.write(type)
+        out.write(payload.size shr 8)
+        out.write(payload.size and 0xff)
+        out.write(payload)
+    }
+
+    private fun displaySet(out: ByteArrayOutputStream, pts90k: Long) {
+        segment(out, pts90k, 0x16, ByteArray(11))
+        segment(out, pts90k, 0x17, ByteArray(1))
+        segment(out, pts90k, 0x80, ByteArray(0))
+    }
+
+    @Test
+    fun pictureStretchesBecomeDisplaySetsOnceEach() {
+        val first = ByteArrayOutputStream().apply { displaySet(this, 90_000); displaySet(this, 180_000) }.toByteArray()
+        // The next stretch starts a little earlier: the second set comes again.
+        val second = ByteArrayOutputStream().apply { displaySet(this, 180_000); displaySet(this, 900_000) }.toByteArray()
+        val sets = PgsSets.split(listOf(first, second, ByteArray(0)))
+        assertEquals(listOf(1_000_000L, 2_000_000L, 10_000_000L), sets.map { it.ptsUs })
+        // Each segment as Matroska has it: its type, its size, its payload.
+        val data = sets[0].data
+        assertEquals(3 + 11 + 3 + 1 + 3, data.size)
+        assertEquals(0x16, data[0].toInt())
+        assertEquals(0x80, data[data.size - 3].toInt() and 0xff)
+        // What isn't PGS, or is cut short, stops the reading there.
+        assertEquals(0, PgsSets.split(listOf("not pgs at all".toByteArray())).size)
+        assertEquals(1, PgsSets.split(listOf(first.copyOf(first.size - 2))).size)
+    }
+
+    // ---- What's kept ----
+
+    @Test
+    fun theStoreReadsBackWhatItWrote() {
+        val copy = StoredCopy(
+            id = "abc", origin = origin, ask = conversion, subtitlesAsked = listOf("s2"),
+            title = TitleInfo("Pilot", "episode", "A Series", 1, 1, 2_400_000, "/api/v1/images/x"),
+            copy = JSONObject().put("id", "c1").put("audioTracks", JSONArray().put(JSONObject().put("id", "a0")).put(JSONObject().put("id", "a1"))),
+            state = StoredCopy.COMPLETE, addedAt = 5, key = Store.key(origin, facts, conversion), facts = facts,
+            holders = listOf(
+                Holder("prof_1", Holder.HOLDING, "play_1", 100, reports = listOf(Report(true, 5, 6))),
+                Holder("prof_2", Holder.REFUSED, reason = Refusal.QUALITY),
+            ),
+            subtitles = listOf(SubTrack("s2", "text", JSONObject().put("id", "s2").put("language", "fr"), 1, true)),
+            subtitlesDone = true, bytes = 123,
+        )
+        val back = StoredCopy.decode(StoredCopy.encode(listOf(copy)))
+        assertEquals(1, back.size)
+        val b = back[0]
+        assertEquals(copy.ask, b.ask)
+        assertEquals(copy.facts, b.facts)
+        assertEquals(copy.title, b.title)
+        assertEquals(copy.holders, b.holders)
+        assertEquals("s2", b.subtitles[0].id)
+        assertEquals(copy.key, b.key)
+        // A conversion holds the audio converted only.
+        assertEquals(listOf("a1"), b.audioTracks().map { it.optString("id") })
+        assertEquals(listOf("a0", "a1"), b.copy(ask = file).audioTracks().map { it.optString("id") })
+        assertEquals(emptyList<StoredCopy>(), StoredCopy.decode("garbage"))
+        assertEquals(emptyList<StoredCopy>(), StoredCopy.decode(null))
+    }
+
+    @Test
+    fun aTitlesPictureIsOnlyOneOfTheServers() {
+        val episode = JSONObject("""{"name":"Pilot","kind":"episode","series":{"id":"s","name":"A Series"},"seasonNumber":1,"episodeNumber":2,
+            "images":{"primary":{"url":"/api/v1/images/p"},"thumb":{"url":"/api/v1/images/t"}}}""")
+        assertEquals("/api/v1/images/t", TitleInfo.of(episode, 0).image)
+        assertEquals("A Series", TitleInfo.of(episode, 0).seriesName)
+        val film = JSONObject("""{"name":"A Film","kind":"movie","durationMs":5000,"images":{"primary":{"url":"//elsewhere.example/x"}}}""")
+        assertNull(TitleInfo.of(film, 0).image)
+        assertEquals(5000L, TitleInfo.of(film, 0).durationMs)
+    }
+
+    // ---- The bridge ----
+
+    @Test
+    fun onlyTheServersOwnPagesReachTheBridge() {
+        assertTrue(BridgeCall.allowed("https://media.example.org/titles/x", origin))
+        assertTrue(BridgeCall.allowed("https://MEDIA.example.org:443/", origin))
+        assertFalse(BridgeCall.allowed("https://login.example.com/authorize", origin))
+        assertFalse(BridgeCall.allowed("https://media.example.org.evil.example/", origin))
+        assertFalse(BridgeCall.allowed("http://media.example.org/", origin))
+        assertFalse(BridgeCall.allowed("https://media.example.org:8443/", origin))
+        assertFalse(BridgeCall.allowed("about:blank", origin))
+        assertFalse(BridgeCall.allowed("data:text/html,hi", origin))
+        assertFalse(BridgeCall.allowed(null, origin))
+    }
+
+    @Test
+    fun bridgeCallsAreReadStrictly() {
+        val call = BridgeCall.parse("""{"id":"r1","method":"held","args":{"profileId":"prof_1","titleIds":["t1"]}}""")!!
+        assertEquals("held", call.method)
+        assertEquals("prof_1", call.profileId)
+        assertNull(BridgeCall.parse("""{"id":"r1","method":"eval","args":{}}"""))
+        assertNull(BridgeCall.parse("""{"id":"r 1","method":"info"}"""))
+        assertNull(BridgeCall.parse("not json"))
+        assertNull(BridgeCall.parse("""{"id":"r1","method":"info","pad":"${"x".repeat(70_000)}"}"""))
+        assertNull(BridgeCall.parse("""{"id":"r1","method":"held","args":{"profileId":"x/y"}}""")!!.profileId)
+        // Answers reach the page as a script: what old engines take as a line's end is escaped.
+        val script = BridgeCall.script(JSONObject().put("id", "r1").put("result", JSONObject().put("vtt", "a b")))
+        assertFalse(script.contains(" "))
+        assertTrue(script.startsWith("window.__overfinDownloads && window.__overfinDownloads({"))
+    }
+
+    // ---- Labels ----
+
+    @Test
+    fun tracksAreNamedAsTheSiteNamesThem() {
+        assertEquals("English · 5.1", TrackLabels.audio(JSONObject("""{"id":"a0","language":"en","channels":6}"""), "en"))
+        assertEquals("English · stereo · commentary", TrackLabels.audio(JSONObject("""{"id":"a1","language":"en","channels":2,"role":"commentary"}"""), "en"))
+        assertEquals("Français · forcés", TrackLabels.subtitle(JSONObject("""{"id":"s1","language":"fr","forced":true}"""), "fr"))
+        assertEquals("Unknown language · SDH", TrackLabels.subtitle(JSONObject("""{"id":"s2","hearingImpaired":true}"""), "en"))
+        assertEquals("1:02:03", TrackLabels.clock(3_723_000))
+        assertEquals("2:03", TrackLabels.clock(123_000))
+    }
+}
+
+class QueueTest {
+    private val ask = Ask("t1", "c1", Ask.FILE)
+    private fun copy(id: String, state: String, addedAt: Long, pause: String? = null, retryAt: Long = 0, holders: List<Holder> = listOf(Holder("p1", Holder.HOLDING))) =
+        StoredCopy(id, "https://media.example.org", ask, emptyList(), TitleInfo("x", "movie"), JSONObject(), state, addedAt, pause = pause, retryAt = retryAt, holders = holders)
+
+    @Test
+    fun oneCopyAtATimeTheOneUnderWayFirst() {
+        val a = copy("a", StoredCopy.QUEUED, 1)
+        val b = copy("b", StoredCopy.DOWNLOADING, 5)
+        val c = copy("c", StoredCopy.QUEUED, 3)
+        assertEquals("b", Queue.current(listOf(a, b, c))?.id)
+        // Paused by hand, or out of space: the next waiting goes.
+        assertEquals("a", Queue.current(listOf(a, b.copy(pause = StoredCopy.USER), c))?.id)
+        assertEquals("c", Queue.current(listOf(a.copy(pause = StoredCopy.SPACE), c))?.id)
+        // Done, refused: nothing left.
+        assertNull(Queue.current(listOf(copy("d", StoredCopy.COMPLETE, 1), copy("e", StoredCopy.REFUSED, 2))))
+    }
+
+    @Test
+    fun aSecondProfilesPlayWaitsForTheFirstAnswer() {
+        val waiting = Holder("p2", Holder.WAITING)
+        val unanswered = copy("a", StoredCopy.QUEUED, 1, holders = listOf(Holder("p1", Holder.HOLDING), waiting))
+        assertTrue(Queue.reusing(listOf(unanswered), 10).isEmpty())
+        val answered = unanswered.copy(key = "0".repeat(32), facts = Facts("e", "direct", "file", null, null))
+        assertEquals(listOf("p2"), Queue.reusing(listOf(answered), 10).map { it.second.profileId })
+        // Refused for a limit: tried again later, not before.
+        val later = answered.withHolder(waiting.copy(retryAt = 100))
+        assertTrue(Queue.reusing(listOf(later), 10).isEmpty())
+        assertEquals(100L, Queue.nextTry(listOf(later), 10))
+        assertEquals(50L, Queue.nextTry(listOf(later, copy("b", StoredCopy.QUEUED, 2, retryAt = 50)), 10))
+        assertNull(Queue.nextTry(listOf(copy("c", StoredCopy.COMPLETE, 2, retryAt = 50)), 10))
+    }
+}

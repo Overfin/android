@@ -23,4 +23,58 @@
     <string name="licenses">Licenses</string>
     <string name="lgpl_2_1" translatable="false">GNU Lesser General Public License, version 2.1</string>
     <string name="apache_2_0" translatable="false">Apache License, Version 2.0</string>
+    <string name="downloads">Downloads</string>
+    <string name="downloads_paused">Downloads paused</string>
+    <string name="downloads_no_space">There isn\'t enough space on this device.</string>
+    <string name="offline_notice">You\'re offline: %1$s can\'t be reached. Your downloads still play.</string>
+    <string name="try_again">Try again</string>
+    <string name="still_unreachable">The server still can\'t be reached.</string>
+    <string name="no_downloads">No downloads yet.</string>
+    <string name="no_profile">No profile has been chosen on this server yet.</string>
+    <string name="resume">Resume</string>
+    <string name="delete">Delete</string>
+    <string name="delete_question">Delete %1$s from your downloads?</string>
+    <string name="delete_for_everyone">Delete %1$s from this device, for every profile that downloaded it? This frees %2$s.</string>
+    <string name="status_downloaded">Downloaded · %1$s</string>
+    <string name="status_downloading">Downloading · %1$s of %2$s</string>
+    <string name="status_downloading_some">Downloading · %1$s</string>
+    <string name="status_queued">Waiting its turn</string>
+    <string name="status_paused">Paused</string>
+    <string name="status_no_space">Paused: there isn\'t enough space on this device</string>
+    <string name="status_watching">Paused while a title plays</string>
+    <string name="status_wifi">Waiting for Wi-Fi</string>
+    <string name="status_network">Waiting for a connection</string>
+    <string name="waiting_limit">Waiting: no more downloads are allowed for now</string>
+    <string name="waiting_limit_peer">Waiting: the server that has it allows no more downloads for now</string>
+    <string name="waiting_busy">Waiting: the server is busy</string>
+    <string name="waiting_busy_peer">Waiting: the server that has it is busy</string>
+    <string name="waiting_signin">Waiting: sign in to the server again</string>
+    <string name="refused_unavailable">This can\'t be downloaded</string>
+    <string name="refused_unavailable_peer">The server that has it doesn\'t allow downloading it</string>
+    <string name="refused_quality">The server no longer makes this quality</string>
+    <string name="refused_quality_peer">The server that has it no longer makes this quality</string>
+    <string name="refused_changed">This title changed on the server: delete it, then download it again</string>
+    <string name="episode_numbers">S%1$d E%2$d</string>
+    <string name="time_hours_minutes">%1$d h %2$d min</string>
+    <string name="time_minutes">%1$d min</string>
+    <string name="storage">Storage</string>
+    <string name="storage_free">%1$s free on this device</string>
+    <string name="storage_server" translatable="false">%1$s · %2$s</string>
+    <string name="storage_empty">Nothing is downloaded on this device.</string>
+    <string name="mobile_data">Download over mobile data</string>
+    <string name="mobile_data_details">Off, downloads wait for Wi-Fi.</string>
+    <plurals name="profiles">
+        <item quantity="one">%d profile</item>
+        <item quantity="other">%d profiles</item>
+    </plurals>
+    <plurals name="remove_downloads">
+        <item quantity="one">Its download on this device (%2$s) will be deleted too.</item>
+        <item quantity="other">Its %1$d downloads on this device (%2$s) will be deleted too.</item>
+    </plurals>
+    <string name="back">Back</string>
+    <string name="audio">Audio</string>
+    <string name="subtitles">Subtitles</string>
+    <string name="no_subtitles">No subtitles</string>
+    <string name="position">Position</string>
+    <string name="chosen" translatable="false">✓  %1$s</string>
 </resources>

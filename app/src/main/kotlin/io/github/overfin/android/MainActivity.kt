@@ -13,9 +13,14 @@ import android.content.pm.ApplicationInfo
 import android.content.res.Configuration
 import android.graphics.Bitmap
 import android.graphics.drawable.Icon
+import android.net.ConnectivityManager
+import android.net.Network
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
+import android.os.SystemClock
 import android.util.Rational
 import android.view.View
 import android.view.ViewGroup
@@ -43,6 +48,18 @@ class MainActivity : Activity() {
 
     // The app's own player, under the page (NativePlayer).
     private lateinit var native: NativePlayer
+
+    // What the site calls to download titles and play them from the device.
+    private lateinit var downloads: DownloadsBridge
+    private val downloadsChanged = Runnable { if (::downloads.isInitialized) downloads.changed() }
+
+    // The network lost while a title played: offline once it stops.
+    private var offlineWhenStopped = false
+    private val main = Handler(Looper.getMainLooper())
+    private var network: ConnectivityManager.NetworkCallback? = null
+
+    // When the server was last asked which profile its site is on.
+    private var profileAskedAt = 0L
 
     // The site's full screen, done by the app (NativePlayer.FULLSCREEN).
     private var appFullscreen = false
@@ -83,6 +100,7 @@ class MainActivity : Activity() {
             return
         }
         origin = target
+        Downloads.init(this)
         if (applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE != 0) WebView.setWebContentsDebuggingEnabled(true)
         root = FrameLayout(this)
         // On recent Android the app draws under the system bars: keep the site clear of them.
@@ -101,6 +119,9 @@ class MainActivity : Activity() {
         native = NativePlayer(root, web, { origin }, { playing(it) }) { enterPip() }
         web.addJavascriptInterface(native.bridge, NativePlayer.NAME)
         web.addJavascriptInterface(AppFullscreen(), "OverfinFullscreen")
+        downloads = DownloadsBridge(this, web) { origin }
+        web.addJavascriptInterface(downloads, DownloadsBridge.NAME)
+        Downloads.listen(downloadsChanged)
         setContentView(root)
         if (savedInstanceState == null || web.restoreState(savedInstanceState) == null) web.loadUrl(origin)
         if (savedInstanceState == null) offerIcon(intent)
@@ -180,6 +201,9 @@ class MainActivity : Activity() {
             // the lock holds again.
             if (Server.sameOrigin(url, origin)) {
                 away = false
+                // The server answers: what waited (the queue, late reports) goes on.
+                Downloads.backOnline()
+                askProfile(true)
                 view.run(NativePlayer.FULLSCREEN)
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && isInPictureInPictureMode) view.run(NativePlayer.pip(true))
             }
@@ -189,6 +213,7 @@ class MainActivity : Activity() {
 
         override fun doUpdateVisitedHistory(view: WebView, url: String, isReload: Boolean) {
             keepScreenOn(Uri.parse(url).path?.startsWith("/play/") == true)
+            if (Server.sameOrigin(url, origin)) askProfile(false)
             // The site signs in with a script, not a form Android sees sent:
             // leaving the page is what tells password managers to offer to save.
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) getSystemService(AutofillManager::class.java)?.commit()
@@ -198,8 +223,7 @@ class MainActivity : Activity() {
             // On an outside identity provider's pages, its own trouble isn't
             // the server's: the page says so, and Back returns.
             if (!request.isForMainFrame || away) return
-            startActivity(Intent(this@MainActivity, ServersActivity::class.java).putExtra(ServersActivity.EXTRA_UNREACHABLE, true))
-            finish()
+            unreachable()
         }
 
         // The page's process died (memory, usually): start over, not crash.
@@ -207,6 +231,41 @@ class MainActivity : Activity() {
             recreate()
             return true
         }
+    }
+
+    // The server out of reach: its downloads, offline, for the profile last
+    // chosen there; a server with none here goes back to the list.
+    private fun unreachable() {
+        if (Downloads.has(origin)) {
+            startActivity(DownloadsActivity.intent(this, origin, Downloads.profile(origin)?.first, true))
+        } else {
+            startActivity(Intent(this, ServersActivity::class.java).putExtra(ServersActivity.EXTRA_UNREACHABLE, true))
+        }
+        finish()
+    }
+
+    // Which profile the site is on, kept for offline (Downloads.profile):
+    // asked as pages change, now and then.
+    private fun askProfile(now: Boolean) {
+        val t = SystemClock.elapsedRealtime()
+        if (!now && t - profileAskedAt < PROFILE_EVERY) return
+        profileAskedAt = t
+        Downloads.learnProfile(origin)
+    }
+
+    // The network gone with nothing playing: the server is tried, and its
+    // downloads shown if it's out of reach. A title playing goes on (from
+    // the device, or as far as it's loaded); the switch waits until it stops.
+    private fun lost() {
+        if (isDestroyed || !Downloads.has(origin)) return
+        if (native.active) {
+            offlineWhenStopped = true
+            return
+        }
+        Thread {
+            val reached = ServerApi(origin).get("/info").status == 200
+            runOnUiThread { if (!reached && !isDestroyed && !native.active) unreachable() }
+        }.start()
     }
 
     private inner class Chrome : WebChromeClient() {
@@ -234,6 +293,10 @@ class MainActivity : Activity() {
         if (isDestroyed || Playback.page !== control) return
         Playback.origin = origin
         Playback.now = now
+        if (now == null && offlineWhenStopped) {
+            offlineWhenStopped = false
+            lost()
+        }
         if (now == null) PlaybackService.end() else PlaybackService.update(this)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) pip(now)
     }
@@ -371,10 +434,19 @@ class MainActivity : Activity() {
     override fun onStart() {
         super.onStart()
         started = true
+        if (::web.isInitialized && network == null) {
+            network = object : ConnectivityManager.NetworkCallback() {
+                override fun onLost(gone: Network) {
+                    main.postDelayed({ if (getSystemService(ConnectivityManager::class.java).activeNetwork == null) lost() }, LOST_WAIT)
+                }
+            }.also { getSystemService(ConnectivityManager::class.java).registerDefaultNetworkCallback(it) }
+        }
     }
 
     override fun onStop() {
         started = false
+        network?.let { getSystemService(ConnectivityManager::class.java).unregisterNetworkCallback(it) }
+        network = null
         // Out of sight without a picture-in-picture window (the screen
         // locked, another app): the video pauses.
         if (::native.isInitialized && !isInPictureInPictureMode && !isChangingConfigurations) native.command("pause", 0)
@@ -402,6 +474,8 @@ class MainActivity : Activity() {
     }
 
     override fun onDestroy() {
+        Downloads.unlisten(downloadsChanged)
+        main.removeCallbacksAndMessages(null)
         if (Playback.page === control) {
             Playback.page = null
             Playback.now = null
@@ -418,6 +492,12 @@ class MainActivity : Activity() {
 
         /** EXTRA_CONNECTED says the person has just added the server. */
         const val EXTRA_CONNECTED = "connected"
+
+        // How often the server is asked which profile its site is on, as pages change.
+        private const val PROFILE_EVERY = 10_000L
+
+        // How long a network change is let settle before the server is tried.
+        private const val LOST_WAIT = 3_000L
 
         /** shape is the picture-in-picture window's for a video so wide and high: Android's limits kept; null without a size. */
         fun shape(width: Int, height: Int): Rational? {
