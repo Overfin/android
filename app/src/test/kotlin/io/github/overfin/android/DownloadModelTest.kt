@@ -351,12 +351,47 @@ class QueueTest {
         val a = copy("a", StoredCopy.QUEUED, 1)
         val b = copy("b", StoredCopy.DOWNLOADING, 5)
         val c = copy("c", StoredCopy.QUEUED, 3)
-        assertEquals("b", Queue.current(listOf(a, b, c))?.id)
+        assertEquals("b", Queue.current(listOf(a, b, c), 10)?.id)
         // Paused by hand, or out of space: the next waiting goes.
-        assertEquals("a", Queue.current(listOf(a, b.copy(pause = StoredCopy.USER), c))?.id)
-        assertEquals("c", Queue.current(listOf(a.copy(pause = StoredCopy.SPACE), c))?.id)
+        assertEquals("a", Queue.current(listOf(a, b.copy(pause = StoredCopy.USER), c), 10)?.id)
+        assertEquals("c", Queue.current(listOf(a.copy(pause = StoredCopy.SPACE), c), 10)?.id)
         // Done, refused: nothing left.
-        assertNull(Queue.current(listOf(copy("d", StoredCopy.COMPLETE, 1), copy("e", StoredCopy.REFUSED, 2))))
+        assertNull(Queue.current(listOf(copy("d", StoredCopy.COMPLETE, 1), copy("e", StoredCopy.REFUSED, 2)), 10))
+    }
+
+    @Test
+    fun aBusyCopyNeverHoldsTheQueueUp() {
+        // Under way, then busy (a 503): it waits for its next try, and the next one asked goes meanwhile.
+        val busy = copy("a", StoredCopy.DOWNLOADING, 1, retryAt = 100).copy(reason = Refusal.BUSY, tries = 1)
+        val next = copy("b", StoredCopy.QUEUED, 2)
+        assertEquals("b", Queue.current(listOf(busy, next), 10)?.id)
+        // Refused for a limit while it starts: the same.
+        val limited = copy("c", StoredCopy.QUEUED, 0, retryAt = 100).copy(reason = Refusal.LIMIT)
+        assertEquals("b", Queue.current(listOf(limited, next), 10)?.id)
+        // Its time come while the next is under way: the one under way goes on; the busy one after it.
+        val going = next.copy(state = StoredCopy.DOWNLOADING)
+        assertEquals("b", Queue.current(listOf(busy, going), 200)?.id)
+        assertEquals("a", Queue.current(listOf(busy, going.copy(state = StoredCopy.COMPLETE)), 200)?.id)
+        // Nothing due: nothing now, the next try then.
+        assertNull(Queue.current(listOf(busy, limited), 10))
+        assertEquals(100L, Queue.nextTry(listOf(busy, limited), 10))
+    }
+
+    @Test
+    fun aPieceNotReadyIsAskedAgainInPlace() {
+        // The server's Retry-After, else a few seconds; within a minute either way.
+        assertEquals(5_000L, Queue.segmentWait(503, "5", 0))
+        assertEquals(Queue.SEGMENT_RETRY, Queue.segmentWait(503, null, 0))
+        assertEquals(Queue.SEGMENT_RETRY, Queue.segmentWait(503, "Wed, 21 Oct 2026 07:28:00 GMT", 0))
+        assertEquals(60_000L, Queue.segmentWait(429, "3600", 0))
+        assertEquals(1_000L, Queue.segmentWait(502, "0", 0))
+        assertEquals(Queue.SEGMENT_RETRY, Queue.segmentWait(504, null, 0))
+        // Anything else fails the piece as before: a ticket ended (404), refused (403).
+        assertNull(Queue.segmentWait(404, "5", 0))
+        assertNull(Queue.segmentWait(403, null, 0))
+        // Asked again for long enough: the download waits as a busy one.
+        assertNull(Queue.segmentWait(503, "30", Queue.SEGMENT_PATIENCE - 10_000))
+        assertEquals(10_000L, Queue.segmentWait(503, "10", Queue.SEGMENT_PATIENCE - 10_000))
     }
 
     @Test
@@ -379,8 +414,8 @@ class QueueTest {
         // The queue goes by its order alone: Anna's first, then Ben's, a second profile's reuse beside them.
         val anna = copy("a", StoredCopy.QUEUED, 1)
         val ben = copy("b", StoredCopy.QUEUED, 2, holders = listOf(Holder("p2", Holder.HOLDING)))
-        assertEquals("a", Queue.current(listOf(ben, anna))?.id)
-        assertEquals("b", Queue.current(listOf(anna.copy(state = StoredCopy.COMPLETE), ben))?.id)
+        assertEquals("a", Queue.current(listOf(ben, anna), 10)?.id)
+        assertEquals("b", Queue.current(listOf(anna.copy(state = StoredCopy.COMPLETE), ben), 10)?.id)
         val shared = copy("c", StoredCopy.COMPLETE, 3, holders = listOf(Holder("p1", Holder.HOLDING), Holder("p2", Holder.WAITING), Holder("p3", Holder.WAITING)))
             .copy(key = "0".repeat(32), facts = Facts("e", "direct", "file", null, null))
         assertEquals(listOf("p2", "p3"), Queue.reusing(listOf(shared), 10).map { it.second.profileId })

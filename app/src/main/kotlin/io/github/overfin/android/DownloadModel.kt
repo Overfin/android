@@ -458,10 +458,36 @@ object Refusal {
 
 /** Queue says what the downloads do next: one copy at a time, the one under way, else the oldest waiting. */
 object Queue {
-    /** current is the copy to work on now: under way and not paused, else the first asked of those waiting. */
-    fun current(copies: List<StoredCopy>): StoredCopy? =
-        copies.firstOrNull { it.state == StoredCopy.DOWNLOADING && it.pause == null }
-            ?: copies.filter { it.state == StoredCopy.QUEUED && it.pause == null }.minByOrNull { it.addedAt }
+    /**
+     * current is the copy to work on now: under way and not paused, else the first asked of those waiting. A copy
+     * waiting to be tried again (busy, a limit) lets the others go meanwhile: it never holds the queue up; once
+     * its time comes, it goes after the one under way.
+     */
+    fun current(copies: List<StoredCopy>, now: Long): StoredCopy? {
+        val due = copies.filter { it.pause == null && it.retryAt <= now }
+        return due.firstOrNull { it.state == StoredCopy.DOWNLOADING && it.reason == null }
+            ?: due.firstOrNull { it.state == StoredCopy.DOWNLOADING }
+            ?: due.filter { it.state == StoredCopy.QUEUED }.minByOrNull { it.addedAt }
+    }
+
+    /**
+     * segmentWait is how long to wait before asking a piece again that the server can't give yet (a conversion's
+     * segment not made in time, the server busy or out of reach for a moment): its Retry-After, else a few
+     * seconds; null when it's no such answer, or after waited milliseconds already spent on that piece
+     * (SEGMENT_PATIENCE): then the download waits as any busy one, and tries again later.
+     */
+    fun segmentWait(status: Int, retryAfter: String?, waited: Long): Long? {
+        if (status != 429 && status != 502 && status != 503 && status != 504) return null
+        val asked = retryAfter?.trim()?.toLongOrNull()?.takeIf { it >= 0 }?.let { it * 1000 }
+        val wait = (asked ?: SEGMENT_RETRY).coerceIn(1_000, 60_000)
+        return wait.takeIf { waited + it <= SEGMENT_PATIENCE }
+    }
+
+    /** SEGMENT_RETRY is the wait before asking a piece again, when the server names none. */
+    const val SEGMENT_RETRY = 3_000L
+
+    /** SEGMENT_PATIENCE is how long one piece is asked again in place, at most (the server waits a minute each time). */
+    const val SEGMENT_PATIENCE = 5 * 60_000L
 
     /** reusing are the profiles to get a copy the device has now: their play is due, and the copy's facts known. */
     fun reusing(copies: List<StoredCopy>, now: Long): List<Pair<StoredCopy, Holder>> =

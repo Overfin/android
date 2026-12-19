@@ -20,6 +20,7 @@ import androidx.media3.database.StandaloneDatabaseProvider
 import androidx.media3.datasource.DataSource
 import androidx.media3.datasource.DataSpec
 import androidx.media3.datasource.DefaultHttpDataSource
+import androidx.media3.datasource.HttpDataSource
 import androidx.media3.datasource.TransferListener
 import androidx.media3.datasource.cache.CacheDataSource
 import androidx.media3.datasource.cache.NoOpCacheEvictor
@@ -33,6 +34,7 @@ import androidx.media3.exoplayer.scheduler.Requirements
 import org.json.JSONObject
 import java.io.File
 import java.io.IOException
+import java.io.InterruptedIOException
 import java.util.UUID
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.ExecutorService
@@ -361,10 +363,7 @@ object Downloads {
             notifyChanged()
             return
         }
-        val active = Queue.current(copies)
-        if (active != null) {
-            if (active.retryAt > now) schedule(active.retryAt - now) else go(active)
-        }
+        Queue.current(copies, now)?.let { go(it) }
         // The next try of what waits.
         Queue.nextTry(copies, System.currentTimeMillis())?.let { schedule(it - System.currentTimeMillis()) }
     }
@@ -458,6 +457,8 @@ object Downloads {
     private fun run(c: StoredCopy) {
         val key = c.key ?: return
         val facts = c.facts ?: return
+        // Tried again: no longer waiting, whatever kept it (its tries stay, for the next wait).
+        if (c.reason != null) update(c.id) { it.copy(reason = null, peer = false) }
         val request = DownloadRequest.Builder(key, Uri.parse(Store.uri(key, facts.source)))
             .setMimeType(if (facts.hls) MimeTypes.APPLICATION_M3U8 else null)
             .build()
@@ -807,16 +808,35 @@ object Downloads {
 
         override fun addTransferListener(transferListener: TransferListener) = http.addTransferListener(transferListener)
 
+        // A piece the server can't give yet (503: a conversion's segment not made in time) is asked again here,
+        // as its Retry-After says, rather than failing the download: Media3 would give up after a few tries.
         override fun open(dataSpec: DataSpec): Long {
             val (key, piece) = Store.parse(dataSpec.uri.toString()) ?: throw IOException("not a stored piece")
-            val c = copies.firstOrNull { it.key == key } ?: throw IOException("no such copy")
-            val live = c.live ?: throw IOException("no ticket now")
-            val cookie = ServerApi.cookies(c.origin)
-            if (cookie != null) http.setRequestProperty("Cookie", cookie) else http.clearRequestProperty("Cookie")
             uri = dataSpec.uri
-            val length = http.open(dataSpec.buildUpon().setUri(Store.streamUrl(c.origin, live.ticket, piece)).build())
-            ServerApi.keepCookies(c.origin, http.responseHeaders)
-            return length
+            var waited = 0L
+            while (true) {
+                val c = copies.firstOrNull { it.key == key } ?: throw IOException("no such copy")
+                val live = c.live ?: throw IOException("no ticket now")
+                val cookie = ServerApi.cookies(c.origin)
+                if (cookie != null) http.setRequestProperty("Cookie", cookie) else http.clearRequestProperty("Cookie")
+                try {
+                    val length = http.open(dataSpec.buildUpon().setUri(Store.streamUrl(c.origin, live.ticket, piece)).build())
+                    ServerApi.keepCookies(c.origin, http.responseHeaders)
+                    return length
+                } catch (e: HttpDataSource.InvalidResponseCodeException) {
+                    val retryAfter = e.headerFields.entries.firstOrNull { it.key.equals("Retry-After", ignoreCase = true) }?.value?.firstOrNull()
+                    val wait = Queue.segmentWait(e.responseCode, retryAfter, waited) ?: throw e
+                    http.close()
+                    try {
+                        Thread.sleep(wait)
+                    } catch (_: InterruptedException) {
+                        // Media3 stops the download (a title plays, the user paused it).
+                        Thread.currentThread().interrupt()
+                        throw InterruptedIOException("stopped while waiting for a piece")
+                    }
+                    waited += wait
+                }
+            }
         }
 
         override fun read(buffer: ByteArray, offset: Int, length: Int): Int = http.read(buffer, offset, length)
