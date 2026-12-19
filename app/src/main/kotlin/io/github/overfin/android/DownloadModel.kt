@@ -436,6 +436,8 @@ object Refusal {
         val peer = detail == "peer"
         return when {
             status == 401 -> Outcome(true, SIGN_IN, false)
+            // For a profile that isn't on (its PIN, kids mode on the session): tried again later, once it may be.
+            status == 403 && (type == "pin-required" || type == "kids-mode") -> Outcome(true, BUSY, false)
             status == 409 && (type == "delivery-refused" || type == "target-refused") -> Outcome(false, QUALITY, peer)
             status == 409 && type == "not-playable" -> Outcome(false, UNAVAILABLE, peer)
             status == 409 && type == "stream-limit-reached" -> Outcome(true, LIMIT, peer)

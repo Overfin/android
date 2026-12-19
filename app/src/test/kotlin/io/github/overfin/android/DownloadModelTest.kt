@@ -124,6 +124,9 @@ class DownloadModelTest {
         assertEquals(Refusal.Outcome(false, Refusal.UNAVAILABLE, false), Refusal.of(400, "invalid-request", null))
         assertEquals(Refusal.Outcome(false, Refusal.UNAVAILABLE, false), Refusal.of(500, "internal", null))
         assertEquals(Refusal.Outcome(true, Refusal.BUSY, false), Refusal.of(410, "playback-taken-over", null))
+        // Another profile's play the session may not make now (a PIN, kids mode): later; one it can't see: never.
+        assertEquals(Refusal.Outcome(true, Refusal.BUSY, false), Refusal.of(403, "pin-required", null))
+        assertEquals(Refusal.Outcome(true, Refusal.BUSY, false), Refusal.of(403, "kids-mode", null))
         assertTrue(Refusal.backoff(1) < Refusal.backoff(3))
         assertTrue(Refusal.backoff(3) < Refusal.backoff(10))
     }

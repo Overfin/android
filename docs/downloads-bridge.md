@@ -18,9 +18,10 @@ play request), so the queue, a second profile's play and the fresh
 playback after 30 days go on whatever profile the session is on, or
 none. The server refuses what switching to that profile would ask more
 for: a profile with a PIN that isn't the session's own
-(`pin-required`: the app tries again later), and, from a kids profile
-or in kids mode, any profile but the session's own (`not-found`, as a
-title the profile can't see: that profile doesn't get the copy).
+(`pin-required`), and, from a kids profile or in kids mode, any profile
+but the session's own (`kids-mode`): the app tries again later, until
+that profile may be named. A title the profile can't see (`not-found`)
+is refused for good: that profile doesn't get the copy.
 
 ## Calling it
 
