@@ -136,6 +136,8 @@ class DownloadsBridge(private val activity: Activity, private val web: WebView, 
             .put("delivery", c.ask.delivery)
             .put("durationMs", c.title.durationMs)
             .put("positionMs", c.holder(profile)?.positionMs ?: 0)
+            // The profile's download playback: the tracks chosen while it plays are told the server on it.
+            .putOpt("playbackId", c.holder(profile)?.playbackId)
             .put("audioTracks", JSONArray().apply { c.audioTracks().forEach { put(it) } })
             .put(
                 "subtitles",

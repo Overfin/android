@@ -124,7 +124,7 @@ which `stored` plays, until it's deleted; else by the latest. `state`:
 | `no-space` | paused: the device is out of space |
 | `watching` | waiting while a title plays |
 | `wifi` | waiting for Wi-Fi (or a network) |
-| `waiting` | the server said not now (`reason`: `limit`, `busy`, `signin`); tried again later |
+| `waiting` | the server said not now (`reason`: `limit`, `busy`, `signin`); tried again later, the next ones in the queue going meanwhile |
 | `refused` | the server won't give it (`reason`: `unavailable`, `quality`, `changed`); no retry |
 
 `peer: true`: it's a paired server's copy, and that server is the one
@@ -147,6 +147,7 @@ unless the profile has it downloaded.
   "source": "overfin-store://0123456789abcdef0123456789abcdef/file",
   "titleId": "title_movie_tmdb_603", "versionId": "c1", "etag": "…",
   "delivery": "file", "durationMs": 8160000, "positionMs": 0,
+  "playbackId": "play_…",
   "audioTracks": [ { "id": "a0", "language": "en", "channels": 6 } ],
   "subtitles": [ { "id": "s2", "form": "text", "parts": 1, "track": { "id": "s2", "language": "fr" } },
                  { "id": "s5", "form": "picture", "parts": 68, "track": { "id": "s5", "language": "en", "forced": true } } ]
@@ -166,6 +167,10 @@ unless the profile has it downloaded.
   (PGS by 120-second stretches, `parts` of them: `pictures`).
 - `positionMs`: where this profile last stopped watching it from the
   device (the server's `userState` may be newer: another device).
+- `playbackId`: the profile's download playback. The audio or subtitles
+  chosen while the copy plays are kept for the title on it, as a
+  stream's are (`PUT /playback/{id}/tracks`, online, from the site); absent
+  before the server answered the profile's play.
 
 ### subtitle
 
