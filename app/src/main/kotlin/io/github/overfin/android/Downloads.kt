@@ -207,13 +207,6 @@ object Downloads {
     /** chose keeps the profile a server's site is on (its name when known). */
     fun chose(origin: String, profileId: String, name: String? = null) {
         val prefs = app.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-        // Another profile on than the queue last saw: what waited for it can go (its plays are its own).
-        worker.execute {
-            if (activeAt[origin]?.second != profileId) {
-                activeAt.remove(origin)
-                pump()
-            }
-        }
         if (prefs.getString(PROFILE + origin, null) == profileId && name == null) return
         prefs.edit().putString(PROFILE + origin, profileId).apply { if (name != null) putString(PROFILE_NAME + origin, name) }.apply()
     }
@@ -224,20 +217,6 @@ object Downloads {
         val p = if (me.status == 200) me.json()?.optJSONObject("activeProfile") else null
         val id = p?.optString("id")
         if (id != null && Ids.opaque(id)) chose(origin, id, p.optString("name").take(100))
-    }
-
-    // The profile the session is on at a server now (GET /me), kept a few seconds (worker). A play is made
-    // by the session's profile: the app makes a profile's plays only while it's the one on, so that each
-    // download playback, and what's reported to it, is its holder's.
-    private val activeAt = HashMap<String, Pair<Long, String?>>()
-
-    private fun active(origin: String): String? {
-        val now = android.os.SystemClock.elapsedRealtime()
-        activeAt[origin]?.let { (at, id) -> if (now - at < ACTIVE_FOR) return id }
-        val me = ServerApi(origin).get("/me")
-        val id = if (me.status == 200) me.json()?.optJSONObject("activeProfile")?.optString("id")?.takeIf { Ids.opaque(it) } else null
-        activeAt[origin] = now to id
-        return id
     }
 
     // ---- What the site and the screens ask ----
@@ -377,12 +356,12 @@ object Downloads {
         if (watchingNow) return
         val now = System.currentTimeMillis()
         // Profiles getting a copy the device has: a play, then a stop at once.
-        Queue.reusing(copies, now, ::active).forEach { (c, h) -> reuse(c, h) }
+        Queue.reusing(copies, now).forEach { (c, h) -> reuse(c, h) }
         if (requirements().getNotMetRequirements(app) != 0) {
             notifyChanged()
             return
         }
-        val active = Queue.current(copies, ::active)
+        val active = Queue.current(copies)
         if (active != null) {
             if (active.retryAt > now) schedule(active.retryAt - now) else go(active)
         }
@@ -417,14 +396,15 @@ object Downloads {
     private fun start(c0: StoredCopy) {
         var c = c0
         val api = ServerApi(c.origin)
-        val holding = c.visibleHolders.filter { it.state == Holder.HOLDING }.map { it.profileId }
-        if (holding.isEmpty()) {
+        // The play is for a profile holding the copy (profileId), whatever profile the session is on: the one
+        // whose play it was, else the first.
+        val profile = c.live?.profileId?.takeIf { p -> c.holder(p)?.visible == true }
+            ?: c.visibleHolders.firstOrNull { it.state == Holder.HOLDING }?.profileId
+        if (profile == null) {
             put(dropMedia(c))
             return
         }
-        // The play is the session's profile's: one holding the copy (the queue chose it for that).
-        val profile = active(c.origin)?.takeIf { it in holding } ?: return
-        val a = api.post("/playback", c.ask.playBody())
+        val a = api.post("/playback", c.ask.playBody(profile))
         if (a.status != 201 && a.status != 200) {
             val o = Refusal.of(a.status, a.type, a.detail)
             val tries = c.tries + 1
@@ -503,7 +483,7 @@ object Downloads {
     // A profile getting the copy the device has: its own play, then its stop at once, no bytes read.
     private fun reuse(c: StoredCopy, h: Holder) {
         val api = ServerApi(c.origin)
-        val a = api.post("/playback", c.ask.playBody())
+        val a = api.post("/playback", c.ask.playBody(h.profileId))
         val now = System.currentTimeMillis()
         if (a.status != 201 && a.status != 200) {
             val o = Refusal.of(a.status, a.type, a.detail)
@@ -666,8 +646,7 @@ object Downloads {
             }
             val nowS = System.currentTimeMillis() / 1000
             if (h.playbackId == null || Reports.renewalDue(h.playAt, nowS)) {
-                // A fresh playback is its profile's: made while that profile is on (the reports wait till then).
-                if (renewed || active(c.origin) != profileId || !renew(c, h)) return
+                if (renewed || !renew(c, h)) return
                 renewed = true
                 continue
             }
@@ -687,7 +666,7 @@ object Downloads {
 
     private fun renew(c: StoredCopy, h: Holder): Boolean {
         val api = ServerApi(c.origin)
-        val a = api.post("/playback", c.ask.playBody())
+        val a = api.post("/playback", c.ask.playBody(h.profileId))
         if (a.status != 201 && a.status != 200) {
             if (!Refusal.of(a.status, a.type, a.detail).retry) update(c.id) { it.withHolder(h.copy(reports = emptyList())) }
             return false
@@ -710,9 +689,6 @@ object Downloads {
 
     // GONE: a copy whose media is deleted, kept for its profiles' reports still to send.
     private const val GONE = "gone"
-
-    // How long the session's profile, once asked, is taken as it is.
-    private const val ACTIVE_FOR = 5_000L
 
     private fun dropMedia(c: StoredCopy): StoredCopy {
         stopLive(c)

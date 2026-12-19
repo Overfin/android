@@ -13,6 +13,15 @@ that downloaded it; another profile downloading the same title (the
 same copy, delivery and quality) gets the same file, after its own play
 and stop.
 
+Each play the app makes names the profile it's for (`profileId` in the
+play request), so the queue, a second profile's play and the fresh
+playback after 30 days go on whatever profile the session is on, or
+none. The server refuses what switching to that profile would ask more
+for: a profile with a PIN that isn't the session's own
+(`pin-required`: the app tries again later), and, from a kids profile
+or in kids mode, any profile but the session's own (`not-found`, as a
+title the profile can't see: that profile doesn't get the copy).
+
 ## Calling it
 
 The app puts `OverfinDownloads` on the page's `window`. A call is one
