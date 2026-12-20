@@ -46,6 +46,11 @@ android {
 dependencies {
     implementation("androidx.media3:media3-exoplayer:1.11.1")
     implementation("androidx.media3:media3-exoplayer-hls:1.11.1")
+    // Downloads (Downloads.kt): Media3's store and download manager, and its
+    // subtitle parsers for the stored copies' player.
+    implementation("androidx.media3:media3-datasource:1.11.1")
+    implementation("androidx.media3:media3-database:1.11.1")
+    implementation("androidx.media3:media3-extractor:1.11.1")
     // FFmpeg's audio decoders for what phones don't decode (DTS, TrueHD,
     // MP2; AC3 and E-AC3 where a phone lacks Dolby's): Media3's FFmpeg
     // module, built here by tools/build-ffmpeg.sh.

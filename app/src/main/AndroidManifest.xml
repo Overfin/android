@@ -7,6 +7,15 @@
          notification without the notifications permission. -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" />
+    <!-- Downloads (DownloadsService): kept on while pieces come, their
+         progress shown (Android 13 and later ask before showing it), Wi-Fi
+         told apart from mobile data, and the network's return heard. -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <!-- Media3's job that starts the downloads again once Wi-Fi is back
+         stays across a restart of the device. -->
+    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
 
     <!-- The same app on phones and on Android TV: neither a touchscreen
          nor TV's launcher is required. -->
@@ -53,6 +62,20 @@
             android:name=".LicensesActivity"
             android:exported="false" />
 
+        <activity
+            android:name=".DownloadsActivity"
+            android:exported="false" />
+
+        <activity
+            android:name=".StorageActivity"
+            android:exported="false" />
+
+        <activity
+            android:name=".OfflinePlayerActivity"
+            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboard|keyboardHidden|navigation|uiMode"
+            android:exported="false"
+            android:theme="@style/Theme.Overfin.Player" />
+
         <!-- What the app's icon and a server's home screen icon start.
              Android clears the task of what a home screen icon starts: this
              one has its own, so the site's page survives tapping an icon. -->
@@ -74,5 +97,16 @@
             android:name=".PlaybackService"
             android:exported="false"
             android:foregroundServiceType="mediaPlayback" />
+
+        <service
+            android:name=".DownloadsService"
+            android:exported="false"
+            android:foregroundServiceType="dataSync" />
+
+        <!-- Starts the downloads again once Wi-Fi is back (Media3's). -->
+        <service
+            android:name="androidx.media3.exoplayer.scheduler.PlatformScheduler$PlatformSchedulerService"
+            android:exported="true"
+            android:permission="android.permission.BIND_JOB_SERVICE" />
     </application>
 </manifest>

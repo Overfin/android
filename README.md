@@ -18,9 +18,23 @@ https, but for a private network's address written as such (as
 `192.168.1.10`, a server's gateway on its LAN) or the device's own
 (`127.0.0.1`, `[::1]`), which may be plain http.
 
+Titles can be downloaded to watch offline, when the server's operator
+allows downloads: the site asks, and the app downloads in the background,
+one title at a time, on Wi-Fi unless mobile data is allowed, and pauses
+while a title plays. Each profile has its own downloads, in a screen of the
+app's own; a title another profile already downloaded isn't downloaded
+twice. Online, a downloaded title plays from the device in the site's
+player. When the server can't be reached, the app shows the downloads of the
+profile last chosen there, which play in a player of its own, with their
+subtitles and audio tracks; what's watched reaches the server once it
+answers again. The storage page, beside the list of servers, shows what each
+server's downloads take and deletes any of them. How the site reaches the
+app's downloads is in [docs/downloads-bridge.md](docs/downloads-bridge.md).
+
 It can hold several servers, each with its own account: nothing has to be set
 up between them. The app's icon opens its list of servers, to add, open or
-remove one. Removing a server erases its sign-in and site data from the device.
+remove one. Removing a server erases its sign-in, site data and downloads
+from the device.
 A home screen icon opens its own server. A server with its own branding offers
 one, with its name and logo, when it's added, and any server can get one from
 the list. Android asks before adding it.

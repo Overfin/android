@@ -1,10 +1,10 @@
 package io.github.overfin.android
 
 import android.app.Activity
-import android.app.AlertDialog
 import android.content.Intent
 import android.graphics.Bitmap
 import android.os.Bundle
+import android.text.format.Formatter
 import android.view.LayoutInflater
 import android.view.View
 import android.widget.Button
@@ -22,10 +22,12 @@ class ServersActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setContentView(R.layout.activity_servers)
+        Downloads.init(this)
         rows = findViewById(R.id.rows)
         centerColumn()
         findViewById<Button>(R.id.add).setOnClickListener { startActivity(Intent(this, ConnectActivity::class.java)) }
         findViewById<Button>(R.id.licenses).setOnClickListener { startActivity(Intent(this, LicensesActivity::class.java)) }
+        findViewById<Button>(R.id.storage).setOnClickListener { startActivity(Intent(this, StorageActivity::class.java)) }
         if (intent.getBooleanExtra(EXTRA_UNREACHABLE, false)) {
             findViewById<TextView>(R.id.error).apply {
                 setText(R.string.error_unreachable)
@@ -73,19 +75,19 @@ class ServersActivity : Activity() {
         }
     }
 
+    // Its downloads go with it: the question says how much they take.
     private fun confirmRemove(entry: ServerEntry) {
-        AlertDialog.Builder(this)
-            .setTitle(getString(R.string.remove_question, entry.name))
-            .setMessage(R.string.remove_details)
-            .setNegativeButton(R.string.cancel, null)
-            .setPositiveButton(R.string.remove) { _, _ ->
-                Server.store(this, Server.load(this).removed(entry.origin))
-                Server.forgetData(entry.origin)
-                logos.remove(entry.origin)
-                ServerIcon.remove(this, entry.origin)
-                showList()
-            }
-            .show()
+        val (count, bytes) = Downloads.usage(entry.origin)
+        val details = getString(R.string.remove_details) +
+            if (count > 0) "\n\n" + resources.getQuantityString(R.plurals.remove_downloads, count, count, Formatter.formatShortFileSize(this, bytes)) else ""
+        ConfirmDialog.show(this, getString(R.string.remove_question, entry.name) + "\n\n" + details, getString(R.string.remove), true) {
+            Server.store(this, Server.load(this).removed(entry.origin))
+            logos.remove(entry.origin)
+            ServerIcon.remove(this, entry.origin)
+            showList()
+            // Its downloads' playbacks are stopped with its sign-in, which goes after.
+            Downloads.removeServer(entry.origin) { Server.forgetData(entry.origin) }
+        }
     }
 
     // A server's logo as read once while the app runs; bitmap null: it has none.
