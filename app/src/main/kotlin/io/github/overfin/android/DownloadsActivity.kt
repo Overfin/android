@@ -255,6 +255,8 @@ class DownloadsActivity : Activity() {
                     when (s.reason) {
                         Refusal.QUALITY -> if (s.peer) R.string.refused_quality_peer else R.string.refused_quality
                         Refusal.CHANGED -> R.string.refused_changed
+                        Refusal.STOPPED -> R.string.refused_stopped
+                        Refusal.FAILED -> R.string.refused_failed
                         else -> if (s.peer) R.string.refused_unavailable_peer else R.string.refused_unavailable
                     },
                 )

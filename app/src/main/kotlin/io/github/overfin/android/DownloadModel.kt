@@ -208,11 +208,13 @@ data class Holder(
 }
 
 /** Live is a download under way: its playback, its ticket (never logged), the profile that made it, and when. */
-data class Live(val playbackId: String, val ticket: String, val profileId: String, val playAt: Long) {
+// fromBytes: what the device had of the copy when the play was made, to tell whether pieces came under its ticket.
+data class Live(val playbackId: String, val ticket: String, val profileId: String, val playAt: Long, val fromBytes: Long = 0) {
     fun toJson(): JSONObject = JSONObject().put("playbackId", playbackId).put("ticket", ticket).put("profileId", profileId).put("playAt", playAt)
+        .put("fromBytes", fromBytes)
 
     companion object {
-        fun fromJson(o: JSONObject) = Live(o.getString("playbackId"), o.getString("ticket"), o.getString("profileId"), o.getLong("playAt"))
+        fun fromJson(o: JSONObject) = Live(o.getString("playbackId"), o.getString("ticket"), o.getString("profileId"), o.getLong("playAt"), o.optLong("fromBytes"))
     }
 }
 
@@ -288,6 +290,8 @@ data class StoredCopy(
     val peer: Boolean = false,
     val retryAt: Long = 0,
     val tries: Int = 0,
+    // Plays in a row whose ticket brought nothing before the download failed (Failures).
+    val failures: Int = 0,
     // What it takes on the device: reckoned before, measured once complete.
     val expectedBytes: Long = 0,
     val bytes: Long = 0,
@@ -316,7 +320,7 @@ data class StoredCopy(
         .put("holders", JSONArray().apply { holders.forEach { put(it.toJson()) } })
         .put("subtitles", JSONArray().apply { subtitles.forEach { put(it.toJson()) } })
         .put("subtitlesDone", subtitlesDone).putOpt("pause", pause).putOpt("reason", reason).put("peer", peer)
-        .put("retryAt", retryAt).put("tries", tries).put("expectedBytes", expectedBytes).put("bytes", bytes)
+        .put("retryAt", retryAt).put("tries", tries).put("failures", failures).put("expectedBytes", expectedBytes).put("bytes", bytes)
 
     companion object {
         const val QUEUED = "queued"
@@ -338,7 +342,7 @@ data class StoredCopy(
                 o.optJSONArray("holders")?.let { a -> (0 until a.length()).map { Holder.fromJson(a.getJSONObject(it)) } } ?: emptyList(),
                 o.optJSONArray("subtitles")?.let { a -> (0 until a.length()).map { SubTrack.fromJson(a.getJSONObject(it)) } } ?: emptyList(),
                 o.optBoolean("subtitlesDone"), o.optStringOrNull("pause"), o.optStringOrNull("reason"), o.optBoolean("peer"),
-                o.optLong("retryAt"), o.optInt("tries"), o.optLong("expectedBytes"), o.optLong("bytes"),
+                o.optLong("retryAt"), o.optInt("tries"), o.optInt("failures"), o.optLong("expectedBytes"), o.optLong("bytes"),
             )
         }
 
@@ -428,6 +432,10 @@ object Refusal {
     const val UNAVAILABLE = "unavailable"
     const val QUALITY = "quality"
     const val CHANGED = "changed"
+    // An operator stopped it on the server (or on the paired server that has it): not asked again.
+    const val STOPPED = "stopped"
+    // Its plays kept failing with nothing coming (Failures): not asked again.
+    const val FAILED = "failed"
 
     data class Outcome(val retry: Boolean, val reason: String, val peer: Boolean)
 
@@ -453,6 +461,61 @@ object Refusal {
         tries <= 1 -> 60_000L
         tries <= 3 -> 5 * 60_000L
         else -> 15 * 60_000L
+    }
+}
+
+/**
+ * Failures says what a download does once Media3 gave up on it: its pieces read under the copy's ticket, one
+ * failed. A ticket an operator ended (the server says so) stops it for good: a new play would count another
+ * download, and undo the stop. A 404 otherwise ends the ticket (the server restarted, the conversion was let go
+ * while the download waited): a new play, at once when pieces came under the ticket. One that brought nothing
+ * counts as a failure, the next play after a wait; MOST in a row and it's given up, so a piece the server never
+ * makes doesn't use up the account's downloads of the day. Any other failure (no answer, the server busy past
+ * the piece's patience) is tried again on the same ticket later: no play is made.
+ */
+object Failures {
+    sealed interface Next {
+        val failures: Int
+    }
+
+    /** Stopped: an operator ended it. */
+    data class Stopped(override val failures: Int) : Next
+
+    /** GiveUp: too many plays in a row brought nothing. */
+    data class GiveUp(override val failures: Int) : Next
+
+    /** Renew: a new play, in delayMs. */
+    data class Renew(override val failures: Int, val delayMs: Long) : Next
+
+    /** Retry: the same ticket again, later (as a busy server). */
+    data class Retry(override val failures: Int) : Next
+
+    /** MOST is how many plays in a row may bring nothing before the download is given up. */
+    const val MOST = 3
+
+    /**
+     * next is what follows a failure: its HTTP status (0: none), the problem's type and detail, whether the
+     * copy had a ticket, whether pieces came under it, and the failures in a row before.
+     */
+    fun next(status: Int, type: String?, detail: String?, ticket: Boolean, progressed: Boolean, failures: Int): Next {
+        if (status == 404 && type == "ticket-refused" && detail == "ended-by-admin") return Stopped(failures)
+        // Its ticket let go here (a title watched meanwhile): not the server's doing.
+        if (!ticket) return Renew(failures, 1_000)
+        if (status != 404) return Retry(if (progressed) 0 else failures)
+        val now = if (progressed) 0 else failures + 1
+        if (now >= MOST) return GiveUp(now)
+        return Renew(now, if (now == 0) 1_000 else Refusal.backoff(now))
+    }
+
+    /** problem reads a problem's type and detail from an answer's body; nulls when it's none. */
+    fun problem(body: ByteArray?): Pair<String?, String?> {
+        if (body == null || body.isEmpty() || body.size > 16_384) return null to null
+        return try {
+            val o = JSONObject(String(body, Charsets.UTF_8))
+            o.optStringOrNull("type") to o.optStringOrNull("detail")
+        } catch (_: JSONException) {
+            null to null
+        }
     }
 }
 

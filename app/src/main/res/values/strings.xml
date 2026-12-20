@@ -54,6 +54,8 @@
     <string name="refused_quality">The server no longer makes this quality</string>
     <string name="refused_quality_peer">The server that has it no longer makes this quality</string>
     <string name="refused_changed">This title changed on the server: delete it, then download it again</string>
+    <string name="refused_stopped">The server\'s operator stopped this download</string>
+    <string name="refused_failed">The server couldn\'t make this download</string>
     <string name="episode_numbers">S%1$d E%2$d</string>
     <string name="time_hours_minutes">%1$d h %2$d min</string>
     <string name="time_minutes">%1$d min</string>

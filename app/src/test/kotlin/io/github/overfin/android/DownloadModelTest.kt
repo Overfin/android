@@ -254,6 +254,56 @@ class DownloadModelTest {
         assertEquals(1, PgsSets.split(listOf(first.copyOf(first.size - 2))).size)
     }
 
+    // ---- A download failing ----
+
+    @Test
+    fun anOperatorsStopSticks() {
+        val n = Failures.next(404, "ticket-refused", "ended-by-admin", ticket = true, progressed = true, failures = 0)
+        assertTrue(n is Failures.Stopped)
+        val (type, detail) = Failures.problem("""{"type":"ticket-refused","title":"x","status":404,"detail":"ended-by-admin"}""".toByteArray())
+        assertEquals("ticket-refused", type)
+        assertEquals("ended-by-admin", detail)
+        assertEquals(null to null, Failures.problem("not json".toByteArray()))
+        assertEquals(null to null, Failures.problem(null))
+    }
+
+    @Test
+    fun aTicketEndedAfterPiecesCameIsPlayedAgainAtOnce() {
+        // The server restarted, or let a conversion go while the download waited: pieces came under the ticket.
+        val n = Failures.next(404, "ticket-refused", null, ticket = true, progressed = true, failures = 2)
+        assertEquals(Failures.Renew(0, 1_000), n)
+        assertEquals(Failures.Renew(0, 1_000), Failures.next(404, "not-found", null, ticket = true, progressed = true, failures = 0))
+    }
+
+    @Test
+    fun aPieceNeverMadeIsGivenUpAfterAFewPlays() {
+        // The first ticket brought the pieces before the missing one; each new play then brings nothing.
+        var failures = 0
+        var plays = 1
+        var progressed = true
+        while (true) {
+            val n = Failures.next(404, "not-found", null, ticket = true, progressed = progressed, failures = failures)
+            failures = n.failures
+            progressed = false
+            if (n is Failures.GiveUp) break
+            assertTrue(n is Failures.Renew)
+            if (failures > 0) assertTrue((n as Failures.Renew).delayMs >= 60_000)
+            plays++
+            assertTrue("plays: $plays", plays <= 1 + Failures.MOST)
+        }
+        assertEquals(Failures.MOST, failures)
+        assertEquals(1 + Failures.MOST, plays)
+    }
+
+    @Test
+    fun otherFailuresTryTheSameTicketAgain() {
+        // No answer, the server busy past a piece's patience: no new play, and no failure counted.
+        assertEquals(Failures.Retry(1), Failures.next(503, "server-busy", null, ticket = true, progressed = false, failures = 1))
+        assertEquals(Failures.Retry(0), Failures.next(0, null, null, ticket = true, progressed = true, failures = 2))
+        // A ticket let go on the device (a title watched meanwhile): a new play, nothing counted.
+        assertEquals(Failures.Renew(2, 1_000), Failures.next(0, null, null, ticket = false, progressed = false, failures = 2))
+    }
+
     // ---- What's kept ----
 
     @Test
@@ -268,7 +318,8 @@ class DownloadModelTest {
                 Holder("prof_2", Holder.REFUSED, reason = Refusal.QUALITY),
             ),
             subtitles = listOf(SubTrack("s2", "text", JSONObject().put("id", "s2").put("language", "fr"), 1, true)),
-            subtitlesDone = true, bytes = 123,
+            subtitlesDone = true, bytes = 123, failures = 2,
+            live = Live("play_1", "T0k3n", "prof_1", 100, 4096),
         )
         val back = StoredCopy.decode(StoredCopy.encode(listOf(copy)))
         assertEquals(1, back.size)
@@ -279,6 +330,8 @@ class DownloadModelTest {
         assertEquals(copy.holders, b.holders)
         assertEquals("s2", b.subtitles[0].id)
         assertEquals(copy.key, b.key)
+        assertEquals(2, b.failures)
+        assertEquals(copy.live, b.live)
         // A conversion holds the audio converted only.
         assertEquals(listOf("a1"), b.audioTracks().map { it.optString("id") })
         assertEquals(listOf("a0", "a1"), b.copy(ask = file).audioTracks().map { it.optString("id") })

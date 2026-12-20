@@ -438,7 +438,7 @@ object Downloads {
         val nowS = System.currentTimeMillis() / 1000
         val holder = c.holder(profile)!!
         c = c.copy(
-            key = key, facts = answer.facts, live = Live(answer.id, answer.ticket, profile, nowS), state = StoredCopy.DOWNLOADING,
+            key = key, facts = answer.facts, live = Live(answer.id, answer.ticket, profile, nowS, got), state = StoredCopy.DOWNLOADING,
             reason = null, peer = false, tries = 0, retryAt = 0, expectedBytes = need,
         ).withHolder(holder.copy(playbackId = answer.id, playAt = nowS))
         if (answer.title != null) c = c.copy(title = TitleInfo.of(answer.title, c.title.durationMs).let { if (it.name.isEmpty()) c.title else it })
@@ -593,21 +593,41 @@ object Downloads {
             spaceNotice()
             return
         }
-        // A ticket the server ended (a restart, the operator, its 24 hours): a new play.
-        val ended = c.live == null || httpStatus(error) == 404
-        if (ended) c.live?.let { stopLive(c) }
-        val tries = c.tries + 1
-        put(if (ended) c.copy(live = null) else c.copy(tries = tries, retryAt = System.currentTimeMillis() + Refusal.backoff(tries), reason = Refusal.BUSY))
+        val http = httpError(error)
+        val (type, detail) = Failures.problem(http?.responseBody)
+        val live = c.live
+        val progressed = live != null && stored(c) > live.fromBytes
+        val now = System.currentTimeMillis()
+        when (val next = Failures.next(http?.responseCode ?: 0, type, detail, live != null, progressed, c.failures)) {
+            is Failures.Stopped, is Failures.GiveUp -> {
+                stopLive(c)
+                hold(c)
+                val reason = if (next is Failures.Stopped) Refusal.STOPPED else Refusal.FAILED
+                put(c.copy(live = null, state = StoredCopy.REFUSED, reason = reason, peer = false, failures = next.failures))
+                pump()
+                return
+            }
+            // A ticket the server ended (a restart, a conversion let go, its 24 hours): a new play.
+            is Failures.Renew -> {
+                stopLive(c)
+                val wait = next.delayMs > 1_000
+                put(c.copy(live = null, failures = next.failures, retryAt = if (wait) now + next.delayMs else 0, reason = if (wait) Refusal.BUSY else c.reason))
+            }
+            is Failures.Retry -> {
+                val tries = c.tries + 1
+                put(c.copy(tries = tries, failures = next.failures, retryAt = now + Refusal.backoff(tries), reason = Refusal.BUSY))
+            }
+        }
         later(1_000)
     }
 
-    private fun httpStatus(e: Throwable?): Int {
+    private fun httpError(e: Throwable?): androidx.media3.datasource.HttpDataSource.InvalidResponseCodeException? {
         var t = e
         while (t != null) {
-            if (t is androidx.media3.datasource.HttpDataSource.InvalidResponseCodeException) return t.responseCode
+            if (t is androidx.media3.datasource.HttpDataSource.InvalidResponseCodeException) return t
             t = t.cause
         }
-        return 0
+        return null
     }
 
     private fun noSpace(e: Throwable?): Boolean {
