@@ -296,6 +296,17 @@ class DownloadModelTest {
     }
 
     @Test
+    fun aTicketRefusedOnTheProfilePickerIsPlayedAgain() {
+        // The server lost the ticket while the session sits on its profile picker: 403 profile-required, not a
+        // reason to ask that dead ticket again; a new play, for the holder's profile, as for a 404.
+        assertEquals(Failures.Renew(0, 1_000), Failures.next(403, "profile-required", null, ticket = true, progressed = true, failures = 0))
+        assertEquals(Failures.Renew(1, 60_000), Failures.next(403, "profile-required", null, ticket = true, progressed = false, failures = 0))
+        assertEquals(Failures.GiveUp(Failures.MOST), Failures.next(403, "profile-required", null, ticket = true, progressed = false, failures = Failures.MOST - 1))
+        // Another 403 (kids mode, a PIN) is no such answer: the same ticket, later.
+        assertEquals(Failures.Retry(0), Failures.next(403, "kids-mode", null, ticket = true, progressed = false, failures = 0))
+    }
+
+    @Test
     fun otherFailuresTryTheSameTicketAgain() {
         // No answer, the server busy past a piece's patience: no new play, and no failure counted.
         assertEquals(Failures.Retry(1), Failures.next(503, "server-busy", null, ticket = true, progressed = false, failures = 1))

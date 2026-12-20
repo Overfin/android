@@ -468,7 +468,8 @@ object Refusal {
  * Failures says what a download does once Media3 gave up on it: its pieces read under the copy's ticket, one
  * failed. A ticket an operator ended (the server says so) stops it for good: a new play would count another
  * download, and undo the stop. A 404 otherwise ends the ticket (the server restarted, the conversion was let go
- * while the download waited): a new play, at once when pieces came under the ticket. One that brought nothing
+ * while the download waited), as does a 403 profile-required (the session on its profile picker, the ticket no
+ * longer the server's; the new play is refused until a profile is on, and waits as a busy one): a new play, at once when pieces came under the ticket. One that brought nothing
  * counts as a failure, the next play after a wait; MOST in a row and it's given up, so a piece the server never
  * makes doesn't use up the account's downloads of the day. Any other failure (no answer, the server busy past
  * the piece's patience) is tried again on the same ticket later: no play is made.
@@ -501,7 +502,10 @@ object Failures {
         if (status == 404 && type == "ticket-refused" && detail == "ended-by-admin") return Stopped(failures)
         // Its ticket let go here (a title watched meanwhile): not the server's doing.
         if (!ticket) return Renew(failures, 1_000)
-        if (status != 404) return Retry(if (progressed) 0 else failures)
+        // The session on its profile picker: the server answers a ticket it no longer has 403 profile-required
+        // (an own download's works on any profile, or none): that ticket is as ended as a 404's.
+        val ended = status == 404 || status == 403 && type == "profile-required"
+        if (!ended) return Retry(if (progressed) 0 else failures)
         val now = if (progressed) 0 else failures + 1
         if (now >= MOST) return GiveUp(now)
         return Renew(now, if (now == 0) 1_000 else Refusal.backoff(now))
