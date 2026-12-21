@@ -480,7 +480,7 @@ object Downloads {
             reason = null, peer = false, tries = 0, retryAt = 0, expectedBytes = need,
         ).withHolder(holder.copy(state = Holder.HOLDING, playbackId = answer.id, playAt = nowS, reason = null, peer = false, retryAt = 0))
         if (answer.title != null) c = c.copy(title = TitleInfo.of(answer.title, c.title.durationMs).let { if (it.name.isEmpty()) c.title else it })
-        if (!c.subtitlesDone && c.subtitles.isEmpty()) c = c.copy(subtitles = chosenSubtitles(c, answer))
+        if (!c.subtitlesDone) c = c.copy(subtitles = Subtitles.chosen(c, answer.subtitles, c.copy.optJSONArray("subtitleTracks")))
         put(c)
         fetchImage(c)
         fetchThenRun(c)
@@ -570,16 +570,6 @@ object Downloads {
                     null -> h.copy(state = Holder.REFUSED, reason = Refusal.UNAVAILABLE)
                 },
             )
-        }
-    }
-
-    private fun chosenSubtitles(c: StoredCopy, answer: PlayAnswer): List<SubTrack> {
-        val tracks = c.copy.optJSONArray("subtitleTracks")?.let { a -> (0 until a.length()).mapNotNull { a.optJSONObject(it) } } ?: emptyList()
-        val parts = Stretches.count(c.title.durationMs)
-        return c.subtitlesAsked.mapNotNull { id ->
-            val form = answer.subtitles[id] ?: return@mapNotNull null
-            val track = tracks.firstOrNull { it.optString("id") == id } ?: JSONObject().put("id", id)
-            SubTrack(id, form, track, if (form == "picture") parts else 1)
         }
     }
 

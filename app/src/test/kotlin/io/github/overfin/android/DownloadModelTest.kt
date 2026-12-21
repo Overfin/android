@@ -767,6 +767,24 @@ class QueueTest {
         assertTrue("s3" in queued.subtitlesAsked)
     }
 
+    @Test
+    fun aRefusedCopyAskedAgainWithOtherSubtitlesFetchesThem() {
+        // Main's download got its subtitles (forced English), then an operator stopped it. Teen asks for it with
+        // French: the copy is tried again, and its French fetched under that play, with what it has kept.
+        val stopped = StoredCopy("a", "https://media.example.org", Ask("t1", "c1", Ask.FILE), listOf("s5"), TitleInfo("x", "movie"), JSONObject(), StoredCopy.REFUSED, 1,
+            subtitles = listOf(sub("s5", forced = true)), subtitlesDone = true, reason = Refusal.STOPPED,
+            holders = listOf(Holder("main", Holder.HOLDING, subtitles = listOf("s5"))))
+        val again = Holders.askedAgain(Subtitles.asking(stopped, listOf("s3", "s5")), "teen", listOf("s3", "s5"))
+        assertFalse(again.subtitlesDone)
+        val answered = mapOf("s3" to "text", "s5" to "text")
+        val chosen = Subtitles.chosen(again, answered, again.copy.optJSONArray("subtitleTracks"))
+        assertEquals(listOf("s5", "s3"), chosen.map { it.id })
+        // What it has stays stored; only the new one is fetched.
+        assertEquals(listOf(true, false), chosen.map { it.stored })
+        // Asked again with nothing new: its subtitles are done.
+        assertTrue(Holders.askedAgain(stopped, "main", listOf("s5")).subtitlesDone)
+    }
+
     // ---- A copy whose id changed on its server (a paired server paired again, a file read again) ----
 
     @Test

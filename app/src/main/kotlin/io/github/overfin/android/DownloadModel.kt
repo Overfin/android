@@ -587,10 +587,13 @@ object Holders {
     fun askedAgain(c: StoredCopy, profileId: String, subtitles: List<String>? = null): StoredCopy {
         val h = c.holder(profileId)
         val again = c.copy(state = StoredCopy.QUEUED, live = null, reason = null, peer = false, pause = null, retryAt = 0, tries = 0, failures = 0)
-        return again.withHolder(
-            Holder(profileId, Holder.HOLDING, h?.playbackId, h?.playAt ?: 0, reports = h?.reports ?: emptyList(), positionMs = h?.positionMs ?: 0,
-                subtitles = subtitles ?: h?.subtitles),
-        )
+            .withHolder(
+                Holder(profileId, Holder.HOLDING, h?.playbackId, h?.playAt ?: 0, reports = h?.reports ?: emptyList(), positionMs = h?.positionMs ?: 0,
+                    subtitles = subtitles ?: h?.subtitles),
+            )
+        // Tracks it asks for that the copy hasn't got: fetched under the copy's next play (Subtitles.chosen), which
+        // holds the profile's; done, its subtitles would be passed by, the copy coming without them.
+        return if (Subtitles.missing(again, profileId).isNotEmpty()) again.copy(subtitlesDone = false) else again
     }
 
     /**
@@ -628,6 +631,19 @@ object Subtitles {
     fun shownFirst(c: StoredCopy, profileId: String): String? {
         val asked = c.holder(profileId)?.subtitles ?: c.subtitlesAsked
         return (c.subtitles.firstOrNull { it.id in asked && !it.forced } ?: c.subtitles.firstOrNull { it.forced })?.id
+    }
+
+    /**
+     * chosen are the subtitle tracks to fetch under a copy's play: those it has, as they are, then those asked for
+     * (subtitlesAsked) that the play's answer serves (served: id to form). tracks: the copy's, as its page lists them.
+     */
+    fun chosen(c: StoredCopy, served: Map<String, String>, tracks: JSONArray?): List<SubTrack> {
+        val listed = tracks?.let { a -> (0 until a.length()).mapNotNull { a.optJSONObject(it) } } ?: emptyList()
+        val parts = Stretches.count(c.title.durationMs)
+        return c.subtitles + c.subtitlesAsked.filter { id -> c.subtitles.none { it.id == id } }.mapNotNull { id ->
+            val form = served[id] ?: return@mapNotNull null
+            SubTrack(id, form, listed.firstOrNull { it.optString("id") == id } ?: JSONObject().put("id", id), if (form == "picture") parts else 1)
+        }
     }
 
     /** missing are the tracks a profile asked for that the copy hasn't got: fetched under its own play's ticket. */
