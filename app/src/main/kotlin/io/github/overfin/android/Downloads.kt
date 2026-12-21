@@ -548,6 +548,7 @@ object Downloads {
                     else h.copy(state = Holder.REFUSED, reason = o.reason, peer = o.peer),
                 )
             }
+            if (!o.retry) dropUnwanted(c.id)
             return
         }
         val answer = PlayAnswer.parse(a.text, c.ask)
@@ -571,6 +572,14 @@ object Downloads {
                 },
             )
         }
+        if (verdict != Reuse.Verdict.SAME) dropUnwanted(c.id)
+    }
+
+    // dropUnwanted deletes a copy's media once no profile holds it or waits for it: the profile left waiting for a
+    // copy another one deleted, then refused it, can't play it (its media stayed, taking room, for nobody).
+    private fun dropUnwanted(id: String) {
+        val c = byId(id) ?: return
+        if (c.state != GONE && !Holders.kept(c)) put(dropMedia(c))
     }
 
     // The chosen subtitle tracks, fetched under the ticket before the download's stop: text whole, pictures
