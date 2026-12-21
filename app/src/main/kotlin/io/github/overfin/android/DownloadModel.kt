@@ -519,6 +519,12 @@ object Failures {
     }
 }
 
+/** Pauses says what a copy paused keeps (by hand, or for want of space): a file its ticket, a conversion nothing. */
+object Pauses {
+    /** paused is c paused for why; a conversion's playback is to be stopped first (its transcode freed). */
+    fun paused(c: StoredCopy, why: String): StoredCopy = c.copy(pause = why, live = if (c.ask.converted) null else c.live)
+}
+
 /** Holders says who a copy's download is for, and whether its media stays on the device. */
 object Holders {
     private fun wants(h: Holder?) = h != null && (h.state == Holder.HOLDING || h.state == Holder.WAITING)

@@ -290,7 +290,7 @@ object Downloads {
         if (c.complete) return@execute
         hold(c)
         if (c.ask.converted) stopLive(c)
-        update(id) { it.copy(pause = StoredCopy.USER, live = if (it.ask.converted) null else it.live) }
+        update(id) { Pauses.paused(it, StoredCopy.USER) }
     }
 
     /** resume lets a paused one (by hand, or for want of space) go on. */
@@ -631,8 +631,10 @@ object Downloads {
         val c = copies.firstOrNull { it.key == key } ?: return
         if (c.complete || c.state == GONE) return
         if (noSpace(error)) {
+            // Paused as by hand: a conversion's transcode isn't held on the server while it waits for space.
             hold(c)
-            put(c.copy(pause = StoredCopy.SPACE))
+            if (c.ask.converted) stopLive(c)
+            put(Pauses.paused(c, StoredCopy.SPACE))
             spaceNotice()
             return
         }

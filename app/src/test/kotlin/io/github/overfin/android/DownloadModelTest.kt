@@ -594,6 +594,19 @@ class QueueTest {
     }
 
     @Test
+    fun aConversionPausedForWantOfSpaceHoldsNoTranscode() {
+        // Paused by hand or out of space, alike: a conversion's playback is stopped (the server's transcode
+        // freed until it goes on, with a new play); a file's keeps its ticket.
+        val live = Live("play_1", "T", "p1", 1)
+        val converting = copy("a", StoredCopy.DOWNLOADING, 1).copy(ask = Ask("t1", "c1", Ask.TRANSCODE, 1080, 8000), live = live)
+        assertNull(Pauses.paused(converting, StoredCopy.SPACE).live)
+        assertEquals(StoredCopy.SPACE, Pauses.paused(converting, StoredCopy.SPACE).pause)
+        assertNull(Pauses.paused(converting, StoredCopy.USER).live)
+        val file = copy("b", StoredCopy.DOWNLOADING, 1).copy(live = live)
+        assertEquals(live, Pauses.paused(file, StoredCopy.SPACE).live)
+    }
+
+    @Test
     fun aPieceNotReadyIsAskedAgainInPlace() {
         // The server's Retry-After, else a few seconds; within a minute either way.
         assertEquals(5_000L, Queue.segmentWait(503, "5", 0))
