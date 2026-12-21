@@ -550,6 +550,17 @@ object Holders {
     fun kept(c: StoredCopy): Boolean = c.holders.any { wants(it) }
 
     /**
+     * waitingFor is c once a profile asks for it that doesn't hold it (or deleted it, or was refused it): waiting
+     * for its own play. One that deleted it keeps its download playback while its reports wait: they go on it,
+     * not on a fresh one (a play more, a download of the day counted, a conversion started for nothing).
+     */
+    fun waitingFor(c: StoredCopy, profileId: String): StoredCopy {
+        val h = c.holder(profileId)
+        val kept = h?.takeIf { it.state == Holder.REMOVED && it.reports.isNotEmpty() }
+        return c.withHolder(Holder(profileId, Holder.WAITING, kept?.playbackId, kept?.playAt ?: 0, reports = h?.reports ?: emptyList(), positionMs = h?.positionMs ?: 0))
+    }
+
+    /**
      * askedAgain is a copy refused (or given up) that a profile asks for again: queued once more, the pieces it
      * has kept, the profile holding it. A second copy beside it would be keyed the same (Store.key): both one
      * download for Media3, the second never told it's complete, and holding the queue up for ever.

@@ -640,6 +640,23 @@ class QueueTest {
     }
 
     @Test
+    fun aProfileAskingAgainForACopyItDeletedKeepsItsPlaybackForItsReports() {
+        // Ben deleted his copy (Anna still has it) with a report still to send, then downloads it again.
+        val report = Report(true, 5_000, 200)
+        val c = copy("a", StoredCopy.COMPLETE, 1, holders = listOf(Holder("p1", Holder.HOLDING), Holder("p2", Holder.REMOVED, "play_2", 100, reports = listOf(report), positionMs = 5_000)))
+        val again = Holders.waitingFor(c, "p2").holder("p2")!!
+        assertEquals(Holder.WAITING, again.state)
+        // The report goes on his download playback, still within its 30 days: no fresh one first.
+        assertEquals("play_2", again.playbackId)
+        assertEquals(100L, again.playAt)
+        assertEquals(listOf(report), again.reports)
+        assertFalse(Reports.renewalDue(again.playAt, 100 + 86_400))
+        // One refused before, or new: nothing of its own yet.
+        assertNull(Holders.waitingFor(c.withHolder(Holder("p2", Holder.REFUSED, reason = Refusal.QUALITY)), "p2").holder("p2")!!.playbackId)
+        assertEquals(Holder.WAITING, Holders.waitingFor(c, "p3").holder("p3")?.state)
+    }
+
+    @Test
     fun aPieceNotReadyIsAskedAgainInPlace() {
         // The server's Retry-After, else a few seconds; within a minute either way.
         assertEquals(5_000L, Queue.segmentWait(503, "5", 0))

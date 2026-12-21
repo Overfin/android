@@ -272,7 +272,7 @@ object Downloads {
         if (have != null) {
             val h = have.holder(profileId)
             if (h != null && h.visible && h.state != Holder.REFUSED) return Result()
-            update(have.id) { it.withHolder(Holder(profileId, Holder.WAITING, reports = h?.reports ?: emptyList())) }
+            update(have.id) { Holders.waitingFor(it, profileId) }
             later(0)
             return Result()
         }
