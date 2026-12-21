@@ -127,7 +127,7 @@ which `stored` plays, until it's deleted; else by the latest. `state`:
 | `watching` | waiting while a title plays |
 | `wifi` | waiting for Wi-Fi (or a network) |
 | `waiting` | the server said not now (`reason`: `limit`, `busy`, `signin`); tried again later, the next ones in the queue going meanwhile |
-| `refused` | the server won't give it (`reason`: `unavailable`, `quality`, `changed`); no retry |
+| `refused` | the server won't give it (`reason`: `unavailable`, `quality`, `changed`, `stopped`: its operator stopped it, `failed`: it kept failing); no retry, until it's asked for again (`download`) |
 
 `peer: true`: it's a paired server's copy, and that server is the one
 that said so. The app sends `{ "event": "changed" }` when downloads
