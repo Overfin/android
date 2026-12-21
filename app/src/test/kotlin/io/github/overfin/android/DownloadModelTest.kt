@@ -483,6 +483,26 @@ class QueueTest {
     }
 
     @Test
+    fun aCopyRefusedAtItsTryLetsTheNextGoAtOnce() {
+        // Anna's (a PIN profile's, refused pin-required each time) was asked first; Ben's after. The queue is
+        // looked at when Anna's time comes: hers is tried, refused again, and Ben's goes then, not at some later look.
+        val now = 1_000L
+        val anna = copy("a", StoredCopy.QUEUED, 1)
+        val ben = copy("b", StoredCopy.QUEUED, 2, holders = listOf(Holder("p2", Holder.HOLDING)))
+        assertEquals("a", Queue.current(listOf(anna, ben), now)?.id)
+        val refused = anna.copy(reason = Refusal.BUSY, tries = 1, retryAt = now + Refusal.backoff(1))
+        assertTrue(Queue.movesOn(refused, now))
+        assertEquals("b", Queue.current(listOf(refused, ben).filter { it.id != "a" }, now)?.id)
+        // Refused for good, paused for want of space, deleted: the same.
+        assertTrue(Queue.movesOn(anna.copy(state = StoredCopy.REFUSED), now))
+        assertTrue(Queue.movesOn(anna.copy(pause = StoredCopy.SPACE), now))
+        assertTrue(Queue.movesOn(null, now))
+        // Under way: one at a time. Complete: its end looked at the queue already.
+        assertFalse(Queue.movesOn(anna.copy(state = StoredCopy.DOWNLOADING), now))
+        assertFalse(Queue.movesOn(anna.copy(state = StoredCopy.COMPLETE), now))
+    }
+
+    @Test
     fun aPieceNotReadyIsAskedAgainInPlace() {
         // The server's Retry-After, else a few seconds; within a minute either way.
         assertEquals(5_000L, Queue.segmentWait(503, "5", 0))

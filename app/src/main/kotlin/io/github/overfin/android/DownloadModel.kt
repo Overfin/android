@@ -534,6 +534,19 @@ object Queue {
     }
 
     /**
+     * movesOn says whether the queue goes on to the next copy once it has tried one (after, as it is then; null
+     * when it went): not when it's downloading (one at a time), nor once complete (its end looked at the queue
+     * already); yes when it waits (refused for now, paused) or won't come. Else a copy refused at each of its tries
+     * held the next ones up: the queue is next looked at when its time comes, and it goes first again.
+     */
+    fun movesOn(after: StoredCopy?, now: Long): Boolean = when {
+        after == null -> true
+        after.complete -> false
+        after.pause != null || after.retryAt > now -> true
+        else -> after.state != StoredCopy.QUEUED && after.state != StoredCopy.DOWNLOADING
+    }
+
+    /**
      * segmentWait is how long to wait before asking a piece again that the server can't give yet (a conversion's
      * segment not made in time, the server busy or out of reach for a moment): its Retry-After, else a few
      * seconds; null when it's no such answer, or after waited milliseconds already spent on that piece

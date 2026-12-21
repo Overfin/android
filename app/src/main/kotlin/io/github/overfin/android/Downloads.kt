@@ -369,7 +369,14 @@ object Downloads {
             notifyChanged()
             return
         }
-        Queue.current(copies, now)?.let { go(it) }
+        // One copy at a time: the next ones are tried only while those before them wait.
+        val tried = HashSet<String>()
+        while (true) {
+            val c = Queue.current(copies.filter { it.id !in tried }, now) ?: break
+            tried += c.id
+            go(c)
+            if (!Queue.movesOn(byId(c.id), System.currentTimeMillis())) break
+        }
         // The next try of what waits.
         Queue.nextTry(copies, System.currentTimeMillis())?.let { schedule(it - System.currentTimeMillis()) }
     }
