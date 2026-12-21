@@ -452,7 +452,7 @@ object Downloads {
         if (twin != null) {
             // What the server makes is another copy's here (asked otherwise, made the same): that one is this one's.
             stop(api, answer.id)
-            if (c.key != null) dropMedia(c)
+            if (c.key != null && c.key != key) dropMedia(c)
             save(copies.filter { it.id != c.id }.map { if (it.id == twin.id) Holders.merged(it, c) else it })
             later(0)
             return
@@ -663,7 +663,8 @@ object Downloads {
                 hold(c)
                 val reason = if (next is Failures.Stopped) Refusal.STOPPED else Refusal.FAILED
                 put(c.copy(live = null, state = StoredCopy.REFUSED, reason = reason, peer = false, failures = next.failures))
-                pump()
+                // The queue goes on, after what it's doing now (the copy's own try, maybe).
+                later(0)
                 return
             }
             // A ticket the server ended (a restart, a conversion let go, its 24 hours): a new play.
