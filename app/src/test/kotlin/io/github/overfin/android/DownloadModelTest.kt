@@ -607,6 +607,26 @@ class QueueTest {
     }
 
     @Test
+    fun aPinProfilesDownloadIsTriedOnceItsOn() {
+        // Anna's profile has a PIN: her download's play was refused (pin-required) while the session was on Ben's,
+        // and its next try is 15 minutes away. Anna comes on: it's tried now, while she is.
+        val o = "https://media.example.org"
+        val anna = copy("a", StoredCopy.QUEUED, 1).copy(reason = Refusal.BUSY, tries = 4, retryAt = 900_000)
+        val bens = copy("b", StoredCopy.QUEUED, 2, holders = listOf(Holder("p2", Holder.HOLDING))).copy(reason = Refusal.LIMIT, retryAt = 900_000)
+        val shared = copy("c", StoredCopy.COMPLETE, 3, holders = listOf(Holder("p2", Holder.HOLDING), Holder("p1", Holder.WAITING, retryAt = 900_000)))
+            .copy(key = "0".repeat(32), facts = Facts("e", "direct", "file", null, null))
+        val after = Queue.profileOn(listOf(anna, bens, shared), o, "p1")
+        assertEquals("a", Queue.current(after, 10)?.id)
+        assertEquals(0L, after[0].retryAt)
+        // Another profile's waits as it did; Anna's play for a copy the device has is due too.
+        assertEquals(900_000L, after[1].retryAt)
+        assertEquals(0L, after[2].holder("p1")?.retryAt)
+        assertEquals(listOf("p1"), Queue.reusing(after, 10).map { it.second.profileId })
+        // Another server's are its own.
+        assertEquals(listOf(anna), Queue.profileOn(listOf(anna), "https://other.example.org", "p1"))
+    }
+
+    @Test
     fun aPieceNotReadyIsAskedAgainInPlace() {
         // The server's Retry-After, else a few seconds; within a minute either way.
         assertEquals(5_000L, Queue.segmentWait(503, "5", 0))

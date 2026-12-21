@@ -602,6 +602,21 @@ object Queue {
     }
 
     /**
+     * profileOn is the copies once the site of origin is on profileId: what waits for that profile (refused while
+     * it wasn't on: its PIN, kids mode) is due now, not at its next try, up to 15 minutes later, by which time
+     * the profile may well be off again.
+     */
+    fun profileOn(copies: List<StoredCopy>, origin: String, profileId: String): List<StoredCopy> = copies.map { c ->
+        if (c.origin != origin) return@map c
+        var next = c
+        if ((c.state == StoredCopy.QUEUED || c.state == StoredCopy.DOWNLOADING) && c.reason != null && c.retryAt > 0 && Holders.downloader(c) == profileId) {
+            next = next.copy(retryAt = 0)
+        }
+        next.holder(profileId)?.takeIf { it.state == Holder.WAITING && it.retryAt > 0 }?.let { next = next.withHolder(it.copy(retryAt = 0)) }
+        next
+    }
+
+    /**
      * movesOn says whether the queue goes on to the next copy once it has tried one (after, as it is then; null
      * when it went): not when it's downloading (one at a time), nor once complete (its end looked at the queue
      * already); yes when it waits (refused for now, paused) or won't come. Else a copy refused at each of its tries

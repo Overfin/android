@@ -208,8 +208,17 @@ object Downloads {
     /** chose keeps the profile a server's site is on (its name when known). */
     fun chose(origin: String, profileId: String, name: String? = null) {
         val prefs = app.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-        if (prefs.getString(PROFILE + origin, null) == profileId && name == null) return
+        val was = prefs.getString(PROFILE + origin, null)
+        if (was == profileId && name == null) return
         prefs.edit().putString(PROFILE + origin, profileId).apply { if (name != null) putString(PROFILE_NAME + origin, name) }.apply()
+        // Another profile on: what waited for it (its PIN, kids mode) is tried now.
+        if (was != profileId) worker.execute {
+            val next = Queue.profileOn(copies, origin, profileId)
+            if (next != copies) {
+                save(next)
+                pump()
+            }
+        }
     }
 
     /** learnProfile asks the server which profile its site is on now. */
