@@ -523,6 +523,33 @@ class QueueTest {
     }
 
     @Test
+    fun aCopyRefusedAndAskedAgainIsTheSameCopyTriedAgain() {
+        // An operator stopped Anna's download (refused, its pieces kept); she asks for it again from the site.
+        val key = "0".repeat(32)
+        val facts = Facts("e", "direct", "file", null, null)
+        val stopped = copy("a", StoredCopy.REFUSED, 1, holders = listOf(Holder("p1", Holder.HOLDING, "play_1", 50, positionMs = 7)))
+            .copy(key = key, facts = facts, reason = Refusal.STOPPED, failures = 2, tries = 3, retryAt = 99)
+        val again = Holders.askedAgain(stopped, "p1")
+        assertEquals(StoredCopy.QUEUED, again.state)
+        assertNull(again.reason)
+        assertEquals(0, again.failures)
+        assertEquals(0L, again.retryAt)
+        assertEquals(key, again.key)
+        assertEquals(Holder.HOLDING, again.holder("p1")?.state)
+        assertEquals(7L, again.holder("p1")?.positionMs)
+        assertEquals("a", Queue.current(listOf(again), 10)?.id)
+        // Another profile asking it holds it too.
+        assertEquals(Holder.HOLDING, Holders.askedAgain(stopped, "p2").holder("p2")?.state)
+        // An answer keyed as another copy here: that copy is the profiles', the second entry goes.
+        val other = copy("b", StoredCopy.QUEUED, 2, holders = listOf(Holder("p3", Holder.HOLDING, reports = listOf(Report(true, 1, 2)))))
+        val merged = Holders.merged(stopped, other)
+        assertEquals(StoredCopy.QUEUED, merged.state)
+        assertEquals(Holder.WAITING, merged.holder("p3")?.state)
+        assertEquals(1, merged.holder("p3")?.reports?.size)
+        assertEquals(Holder.HOLDING, merged.holder("p1")?.state)
+    }
+
+    @Test
     fun aPieceNotReadyIsAskedAgainInPlace() {
         // The server's Retry-After, else a few seconds; within a minute either way.
         assertEquals(5_000L, Queue.segmentWait(503, "5", 0))

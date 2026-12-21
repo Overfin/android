@@ -253,7 +253,13 @@ object Downloads {
         // A copy of several parts is never delivered as a file: only converted.
         if (!ask.converted && copy.optInt("parts", 1) > 1) return Result("not-found")
         val etag = copy.optString("etag")
-        val have = copies.firstOrNull { it.origin == origin && it.ask == ask && it.state != StoredCopy.REFUSED && it.state != GONE && (it.facts == null || it.facts.etag == etag) }
+        val have = copies.firstOrNull { it.origin == origin && it.ask == ask && it.state != GONE && (it.facts == null || it.facts.etag == etag) }
+        if (have != null && have.state == StoredCopy.REFUSED) {
+            // Asked again: tried again, with what it has.
+            update(have.id) { Holders.askedAgain(it, profileId) }
+            later(0)
+            return Result()
+        }
         if (have != null) {
             val h = have.holder(profileId)
             if (h != null && h.visible && h.state != Holder.REFUSED) return Result()
@@ -433,6 +439,15 @@ object Downloads {
             return
         }
         val key = Store.key(c.origin, answer.facts, c.ask)
+        val twin = copies.firstOrNull { it.id != c.id && it.key == key }
+        if (twin != null) {
+            // What the server makes is another copy's here (asked otherwise, made the same): that one is this one's.
+            stop(api, answer.id)
+            if (c.key != null) dropMedia(c)
+            save(copies.filter { it.id != c.id }.map { if (it.id == twin.id) Holders.merged(it, c) else it })
+            later(0)
+            return
+        }
         if (c.key != null && c.key != key) {
             // The server made something else than the pieces kept (the copy changed, another cap): over again.
             c = dropMedia(c).copy(subtitles = emptyList(), subtitlesDone = false, bytes = 0)

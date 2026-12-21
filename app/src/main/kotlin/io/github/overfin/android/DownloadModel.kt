@@ -535,6 +535,30 @@ object Holders {
 
     /** kept says whether a copy's media stays: a profile holds it, or waits for it. One refused it can't play it. */
     fun kept(c: StoredCopy): Boolean = c.holders.any { wants(it) }
+
+    /**
+     * askedAgain is a copy refused (or given up) that a profile asks for again: queued once more, the pieces it
+     * has kept, the profile holding it. A second copy beside it would be keyed the same (Store.key): both one
+     * download for Media3, the second never told it's complete, and holding the queue up for ever.
+     */
+    fun askedAgain(c: StoredCopy, profileId: String): StoredCopy {
+        val h = c.holder(profileId)
+        val again = c.copy(state = StoredCopy.QUEUED, live = null, reason = null, peer = false, pause = null, retryAt = 0, tries = 0, failures = 0)
+        return again.withHolder(Holder(profileId, Holder.HOLDING, h?.playbackId, h?.playAt ?: 0, reports = h?.reports ?: emptyList(), positionMs = h?.positionMs ?: 0))
+    }
+
+    /**
+     * merged is a copy whose play's answer turned out keyed as another one (into): what the device would get is
+     * that one, which the profiles of from wait for, as for any copy the device has (its refusal asked again).
+     */
+    fun merged(into: StoredCopy, from: StoredCopy): StoredCopy {
+        var c = if (into.state == StoredCopy.REFUSED) into.copy(state = StoredCopy.QUEUED, reason = null, peer = false, retryAt = 0, tries = 0, failures = 0) else into
+        for (h in from.holders.filter { wants(it) }) {
+            if (wants(c.holder(h.profileId))) continue
+            c = c.withHolder(Holder(h.profileId, Holder.WAITING, reports = c.holder(h.profileId)?.reports.orEmpty() + h.reports))
+        }
+        return c
+    }
 }
 
 /** Queue says what the downloads do next: one copy at a time, the one under way, else the oldest waiting. */
