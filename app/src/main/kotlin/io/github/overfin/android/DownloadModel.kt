@@ -609,7 +609,7 @@ object Queue {
 
     /** reusing are the profiles to get a copy the device has now: their play is due, and the copy's facts known. */
     fun reusing(copies: List<StoredCopy>, now: Long): List<Pair<StoredCopy, Holder>> =
-        copies.filter { it.facts != null && it.key != null }.flatMap { c -> c.holders.filter { it.state == Holder.WAITING && it.retryAt <= now }.map { c to it } }
+        copies.filter { it.facts != null && it.key != null && it.state != StoredCopy.REFUSED }.flatMap { c -> c.holders.filter { it.state == Holder.WAITING && it.retryAt <= now }.map { c to it } }
 
     /** nextTry is when something waiting is to be tried again (milliseconds), null for nothing. */
     fun nextTry(copies: List<StoredCopy>, now: Long): Long? =

@@ -540,6 +540,9 @@ class QueueTest {
         assertEquals("a", Queue.current(listOf(again), 10)?.id)
         // Another profile asking it holds it too.
         assertEquals(Holder.HOLDING, Holders.askedAgain(stopped, "p2").holder("p2")?.state)
+        // A refused copy is no copy for a second profile to get: no play of it (a download of the day counted).
+        val waiting = stopped.withHolder(Holder("p2", Holder.WAITING))
+        assertTrue(Queue.reusing(listOf(waiting), 10).isEmpty())
         // An answer keyed as another copy here: that copy is the profiles', the second entry goes.
         val other = copy("b", StoredCopy.QUEUED, 2, holders = listOf(Holder("p3", Holder.HOLDING, reports = listOf(Report(true, 1, 2)))))
         val merged = Holders.merged(stopped, other)
