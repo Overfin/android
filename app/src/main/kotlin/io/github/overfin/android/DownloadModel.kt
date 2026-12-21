@@ -603,7 +603,10 @@ object Holders {
         if (into.ask.titleId == from.ask.titleId) c = c.copy(ask = from.ask)
         for (h in from.holders.filter { wants(it) }) {
             if (wants(c.holder(h.profileId))) continue
-            c = c.withHolder(Holder(h.profileId, Holder.WAITING, reports = c.holder(h.profileId)?.reports.orEmpty() + h.reports))
+            // Its own subtitles stay its own: those the copy lacks are fetched under its play (Subtitles.missing).
+            val asked = h.subtitles ?: from.subtitlesAsked
+            c = waitingFor(Subtitles.asking(c, asked), h.profileId, asked)
+            c = c.holder(h.profileId)!!.let { w -> c.withHolder(w.copy(reports = w.reports + h.reports)) }
         }
         return c
     }

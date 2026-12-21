@@ -749,6 +749,24 @@ class QueueTest {
         assertNull(Holder.fromJson(Holder("p", Holder.HOLDING).toJson()).subtitles)
     }
 
+    @Test
+    fun aProfileMergedIntoAnotherCopyKeepsTheSubtitlesItAsked() {
+        // Main's copy has forced English only. Teen asked otherwise (another bitrate) with French; the server made
+        // the same, so Teen's entry is merged into Main's: Teen still wants French, fetched under its own play.
+        val main = StoredCopy("a", "https://media.example.org", Ask("t1", "c1", Ask.FILE), listOf("s5"), TitleInfo("x", "movie"), JSONObject(), StoredCopy.COMPLETE, 1,
+            subtitles = listOf(sub("s5", forced = true)), subtitlesDone = true, holders = listOf(Holder("main", Holder.HOLDING, subtitles = listOf("s5"))))
+        val teens = main.copy(id = "b", state = StoredCopy.QUEUED, subtitlesAsked = listOf("s3", "s5"), subtitles = emptyList(), subtitlesDone = false,
+            holders = listOf(Holder("teen", Holder.HOLDING, subtitles = listOf("s3", "s5"))))
+        val merged = Holders.merged(main, teens)
+        assertEquals(Holder.WAITING, merged.holder("teen")?.state)
+        assertEquals(listOf("s3"), Subtitles.missing(merged, "teen"))
+        assertEquals(emptyList<String>(), Subtitles.missing(merged, "main"))
+        assertEquals("s5", Subtitles.shownFirst(merged, "main"))
+        // Merged into one not made yet: its play fetches them all.
+        val queued = Holders.merged(main.copy(state = StoredCopy.QUEUED, subtitles = emptyList(), subtitlesDone = false), teens)
+        assertTrue("s3" in queued.subtitlesAsked)
+    }
+
     // ---- A copy whose id changed on its server (a paired server paired again, a file read again) ----
 
     @Test
