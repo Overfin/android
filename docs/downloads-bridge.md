@@ -44,9 +44,10 @@ window.__overfinDownloads = (message) => {
 The bridge works only for the server's own pages: the app checks, on
 each call and before each answer, that the page shown is on the server's
 origin (its scheme, host and port), as its player's `load` does. A call
-from another page (an outside sign-in's) gets no answer. A message not
-of its form (not JSON, an unknown method, an `id` not of its form, over
-64 KiB) gets none either.
+from another page (an outside sign-in's) gets no answer, nor does one
+whose answer comes once the app has opened another server. A message not
+of its form (not plain JSON, an unknown method, an `id` not of its form,
+over 64 KiB, nested deeper than 32 levels) gets none either.
 
 Every call but `info` names the profile the site is on (`profileId`, the
 active profile's `id` from `GET /me`): downloads are that profile's. The
@@ -90,7 +91,8 @@ Asks for a download of a title's copy for the profile.
 | `subtitles` | the subtitle tracks chosen, `s<n>` (64 at most); forced ones are added by the app |
 
 Answer: `{ "queued": true }`, once the app has it in its queue (or the
-profile has it already). The app reads the title's page first (its
+profile has it already; one the server refused is tried again, with what
+the device has of it). The app reads the title's page first (its
 copy's size, length and tracks): an unknown title or copy is
 `not-found`; a copy of several parts can only be converted (`file` is
 `not-found`). A download that won't fit on the device is `no-space`,
