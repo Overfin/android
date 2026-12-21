@@ -149,7 +149,14 @@ class NativePlayer(
         val server = origin()
         if (!Server.sameOrigin(web.url ?: "", server)) return
         val stored = Downloads.playable(url, server)
-        if (stored == null && !Server.sameOrigin(url, server)) return
+        if (stored == null && !Server.sameOrigin(url, server)) {
+            // A stored copy gone from the device since the site read it: the page hears it failed, and streams it.
+            NativeReport.storeGone(url)?.let { gone ->
+                stop()
+                web.evaluateJavascript("window.__overfinNative && window.__overfinNative($gone);", null)
+            }
+            return
+        }
         stop()
         val source = if (stored != null) {
             Downloads.readFactory()

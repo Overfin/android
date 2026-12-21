@@ -598,6 +598,17 @@ object Holders {
     fun isCopy(c: StoredCopy, ask: Ask, etag: String): Boolean =
         (c.ask == ask && (c.facts == null || c.facts.etag == etag)) || (c.facts != null && c.facts.etag == etag && c.ask.sameExceptVersion(ask))
 
+    /**
+     * heldAlready is c once a profile that holds it (or waits for it) asks for it again: asked as now (the copy's id
+     * may be new: its server paired again), so its next plays, its 30-day renewal among them, go under the id the
+     * server knows. null when the profile doesn't have it already (it deleted it, or was refused it).
+     */
+    fun heldAlready(c: StoredCopy, profileId: String, ask: Ask): StoredCopy? {
+        val h = c.holder(profileId) ?: return null
+        if (!h.visible || h.state == Holder.REFUSED) return null
+        return if (c.ask == ask) c else c.copy(ask = ask)
+    }
+
     fun askedAgain(c: StoredCopy, profileId: String, subtitles: List<String>? = null): StoredCopy {
         val h = c.holder(profileId)
         val again = c.copy(state = StoredCopy.QUEUED, live = null, reason = null, peer = false, pause = null, retryAt = 0, tries = 0, failures = 0)
@@ -938,6 +949,22 @@ object PgsSets {
         }
         out.sortBy { it.ptsUs }
         return out
+    }
+}
+
+/** NativeReport is what the app's player tells the page (window.__overfinNative) other than its own state. */
+object NativeReport {
+    // A video's MEDIA_ERR_SRC_NOT_SUPPORTED.
+    private const val NOT_SUPPORTED = 4
+
+    /**
+     * storeGone is what the page hears when it loads a stored copy's address the device no longer has (deleted
+     * after the site read it): an error, as for a copy that fails to play, so the site streams it instead. null for
+     * any other address, which isn't answered.
+     */
+    fun storeGone(url: String): JSONObject? {
+        if (Store.parse(url) == null) return null
+        return JSONObject().put("state", JSONObject().put("error", NOT_SUPPORTED).put("ready", 0)).put("events", JSONArray().put("error"))
     }
 }
 

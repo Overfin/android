@@ -283,7 +283,11 @@ object Downloads {
         }
         if (have != null) {
             val h = have.holder(profileId)
-            if (h != null && h.visible && h.state != Holder.REFUSED) return Result()
+            if (h != null && h.visible && h.state != Holder.REFUSED) {
+                // It has it already: asked under the copy's id now, from then on.
+                Holders.heldAlready(have, profileId, ask)?.takeIf { it != have }?.let { put(it) }
+                return Result()
+            }
             // Another profile's copy: this one's subtitles are its own, those the copy lacks fetched with its play.
             update(have.id) { Holders.waitingFor(Subtitles.asking(it.copy(ask = ask), asked), profileId, asked) }
             later(0)

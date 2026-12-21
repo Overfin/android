@@ -809,6 +809,35 @@ class QueueTest {
         assertEquals(tearsKey, Store.keyOf(tears2, facts, listOf(withKey, keyed, tears2)))
     }
 
+    @Test
+    fun aStoredCopyGoneBeforeItsLoadIsAnErrorThePageHears() {
+        // The site read the copy (stored), then it left the device before the player's load: the page hears an
+        // error, as for a copy that fails to play, and streams instead. It heard nothing, and waited for ever.
+        val heard = NativeReport.storeGone("overfin-store://0123456789abcdef0123456789abcdef/file")!!
+        assertEquals(4, heard.getJSONObject("state").getInt("error"))
+        assertEquals("error", heard.getJSONArray("events").getString(0))
+        // Any other address the player won't load stays unanswered, as before.
+        assertNull(NativeReport.storeGone("https://elsewhere.example.org/video.mp4"))
+        assertNull(NativeReport.storeGone("overfin-store://../file"))
+    }
+
+    @Test
+    fun aProfileHoldingACopyAskedUnderItsNewIdKeepsTheNewId() {
+        // Main holds the copy, downloaded under its old id; the paired server gave it a new one, and Main asks again.
+        // Its 30-day renewal played under the old id, refused, its reports dropped.
+        val facts = Facts("e", "direct", "file", null, null)
+        val held = copy("a", StoredCopy.COMPLETE, 1).copy(ask = Ask("t1", "v-old", Ask.FILE), facts = facts)
+        val now = Ask("t1", "v-new", Ask.FILE)
+        val again = Holders.heldAlready(held, "p1", now)!!
+        assertEquals(now, again.ask)
+        assertEquals("v-new", again.ask.playBody("p1").getString("versionId"))
+        // Asked the same: as it is.
+        assertEquals(held, Holders.heldAlready(held, "p1", held.ask))
+        // A profile not holding it (or refused it) isn't one that has it already.
+        assertNull(Holders.heldAlready(held, "p2", now))
+        assertNull(Holders.heldAlready(held.withHolder(Holder("p1", Holder.REFUSED)), "p1", now))
+    }
+
     // ---- A state kept by version 0.10.1 ----
 
     @Test
