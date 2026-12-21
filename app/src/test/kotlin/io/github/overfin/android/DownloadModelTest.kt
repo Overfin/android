@@ -254,6 +254,22 @@ class DownloadModelTest {
         assertEquals(1, PgsSets.split(listOf(first.copyOf(first.size - 2))).size)
     }
 
+    @Test
+    fun aTicketEndedIsNoSubtitleMissing() {
+        assertEquals(SubtitleAnswer.STORED, SubtitleAnswer.of(200, null))
+        // The server serves no such track (or no subtitles in that stretch): left out.
+        assertEquals(SubtitleAnswer.NOT_SERVED, SubtitleAnswer.of(404, "not-found"))
+        assertEquals(SubtitleAnswer.NOT_SERVED, SubtitleAnswer.of(404, null))
+        // Its ticket over (a restart, an operator's stop, the profile picker): each track and stretch after it
+        // was taken for one missing, and the copy kept without them for good.
+        assertEquals(SubtitleAnswer.ENDED, SubtitleAnswer.of(404, "ticket-refused"))
+        assertEquals(SubtitleAnswer.ENDED, SubtitleAnswer.of(403, "profile-required"))
+        assertEquals(SubtitleAnswer.LATER, SubtitleAnswer.of(503, "server-busy"))
+        assertEquals(SubtitleAnswer.LATER, SubtitleAnswer.of(0, null))
+        // The operator's stop then sticks, as for a piece.
+        assertTrue(Failures.next(404, "ticket-refused", "ended-by-admin", ticket = true, progressed = false, failures = 0) is Failures.Stopped)
+    }
+
     // ---- A download failing ----
 
     @Test

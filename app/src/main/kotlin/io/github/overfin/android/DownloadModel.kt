@@ -561,6 +561,26 @@ object Holders {
     }
 }
 
+/** SubtitleAnswer reads the server's answer to a subtitle track or a stretch of pictures, fetched under a ticket. */
+object SubtitleAnswer {
+    const val STORED = "stored"
+
+    // The track (or that stretch) isn't served: left out (a stretch with nothing in it).
+    const val NOT_SERVED = "not-served"
+
+    // The ticket is over (the server restarted, an operator's stop, the session on its profile picker): not a
+    // track missing, which every track and stretch after it would have been taken for.
+    const val ENDED = "ended"
+    const val LATER = "later"
+
+    fun of(status: Int, type: String?): String = when {
+        status == 200 -> STORED
+        status == 404 && type == "ticket-refused" || status == 403 && type == "profile-required" -> ENDED
+        status == 404 -> NOT_SERVED
+        else -> LATER
+    }
+}
+
 /** Queue says what the downloads do next: one copy at a time, the one under way, else the oldest waiting. */
 object Queue {
     /**

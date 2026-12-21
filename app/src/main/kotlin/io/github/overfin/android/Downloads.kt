@@ -406,7 +406,7 @@ object Downloads {
             Download.STATE_COMPLETED -> completed(key, d.bytesDownloaded)
             // Media3 has it; after the app's restart its manager starts paused, until the service runs.
             Download.STATE_QUEUED, Download.STATE_DOWNLOADING, Download.STATE_RESTARTING -> wake()
-            else -> run(c)
+            else -> fetchThenRun(c)
         }
     }
 
@@ -472,10 +472,26 @@ object Downloads {
         if (!c.subtitlesDone && c.subtitles.isEmpty()) c = c.copy(subtitles = chosenSubtitles(c, answer))
         put(c)
         fetchImage(c)
-        if (!c.subtitlesDone && !fetchSubtitles(c)) {
-            val tries = c.tries + 1
-            update(c.id) { it.copy(tries = tries, retryAt = System.currentTimeMillis() + Refusal.backoff(tries), reason = Refusal.BUSY) }
-            return
+        fetchThenRun(c)
+    }
+
+    // fetchThenRun fetches the copy's subtitles under its ticket, unless they're in already, then lets Media3
+    // fetch its pieces: a copy tried again after its subtitles failed fetches them again first, or it would
+    // come without them.
+    private fun fetchThenRun(c: StoredCopy) {
+        if (!c.subtitlesDone) {
+            val failed = fetchSubtitles(c)
+            if (failed != null) {
+                val now = byId(c.id) ?: return
+                if (SubtitleAnswer.of(failed.status, failed.type) == SubtitleAnswer.ENDED) {
+                    // The ticket ended (the server restarted, an operator's stop): as for the pieces.
+                    after(now, Failures.next(failed.status, failed.type, failed.detail, ticket = true, progressed = false, failures = now.failures))
+                    return
+                }
+                val tries = now.tries + 1
+                put(now.copy(tries = tries, retryAt = System.currentTimeMillis() + Refusal.backoff(tries), reason = Refusal.BUSY))
+                return
+            }
         }
         byId(c.id)?.let { run(it) }
     }
@@ -551,9 +567,10 @@ object Downloads {
     }
 
     // The chosen subtitle tracks, fetched under the ticket before the download's stop: text whole, pictures
-    // by stretches. A track the server doesn't serve (404) is left out; anything else is tried again later.
-    private fun fetchSubtitles(c: StoredCopy): Boolean {
-        val live = c.live ?: return false
+    // by stretches. A track the server doesn't serve (404 not-found) is left out. null once all are in; else the
+    // answer that stopped it (status 0: not written, the storage full), the rest tried again later.
+    private fun fetchSubtitles(c: StoredCopy): ServerApi.Answer? {
+        val live = c.live ?: return ServerApi.Answer(0)
         val api = ServerApi(c.origin)
         val dir = subtitleDir(c).apply { mkdirs() }
         var tracks = c.subtitles
@@ -562,10 +579,10 @@ object Downloads {
             var kept = true
             if (t.form == "text") {
                 val a = api.get("/stream/${live.ticket}/subtitles/${t.id}/whole", TEXT_MOST, 120_000)
-                when {
-                    a.status == 200 -> if (!written(File(dir, "${t.id}.vtt"), a.body)) return false
-                    a.status == 404 -> kept = false
-                    else -> return false
+                when (SubtitleAnswer.of(a.status, a.type)) {
+                    SubtitleAnswer.STORED -> if (!written(File(dir, "${t.id}.vtt"), a.body)) return ServerApi.Answer(0)
+                    SubtitleAnswer.NOT_SERVED -> kept = false
+                    else -> return a
                 }
             } else {
                 val trackDir = File(dir, t.id).apply { mkdirs() }
@@ -573,14 +590,16 @@ object Downloads {
                     val file = File(trackDir, "$part.pgs")
                     if (file.isFile) continue
                     val a = api.get("/stream/${live.ticket}/pictures/${t.id}/$part", PICTURES_MOST, 120_000)
-                    when {
-                        a.status == 200 -> if (!written(file, a.body)) return false
-                        a.status == 404 && part == 0 -> {
-                            kept = false
-                            break
-                        }
-                        a.status == 404 -> if (!written(file, ByteArray(0))) return false
-                        else -> return false
+                    val got = SubtitleAnswer.of(a.status, a.type)
+                    if (got == SubtitleAnswer.NOT_SERVED && part == 0) {
+                        kept = false
+                        break
+                    }
+                    when (got) {
+                        SubtitleAnswer.STORED -> if (!written(file, a.body)) return ServerApi.Answer(0)
+                        // A stretch with nothing in it.
+                        SubtitleAnswer.NOT_SERVED -> if (!written(file, ByteArray(0))) return ServerApi.Answer(0)
+                        else -> return a
                     }
                 }
             }
@@ -588,7 +607,7 @@ object Downloads {
             update(c.id) { it.copy(subtitles = tracks) }
         }
         update(c.id) { it.copy(subtitles = tracks.filter { it.stored }, subtitlesDone = true) }
-        return true
+        return null
     }
 
     private fun fetchImage(c: StoredCopy) {
@@ -621,8 +640,13 @@ object Downloads {
         val (type, detail) = Failures.problem(http?.responseBody)
         val live = c.live
         val progressed = live != null && stored(c) > live.fromBytes
+        after(c, Failures.next(http?.responseCode ?: 0, type, detail, live != null, progressed, c.failures))
+    }
+
+    // after does what follows a failure under the copy's ticket (Failures).
+    private fun after(c: StoredCopy, failure: Failures.Next) {
         val now = System.currentTimeMillis()
-        when (val next = Failures.next(http?.responseCode ?: 0, type, detail, live != null, progressed, c.failures)) {
+        when (val next = failure) {
             is Failures.Stopped, is Failures.GiveUp -> {
                 stopLive(c)
                 hold(c)
