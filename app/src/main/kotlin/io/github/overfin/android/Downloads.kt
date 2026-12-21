@@ -793,8 +793,9 @@ object Downloads {
         put(change(c))
     }
 
-    private fun put(c: StoredCopy) {
+    private fun put(c0: StoredCopy) {
         // A copy nobody holds any more, and with nothing left to report, goes.
+        val c = Holders.settled(c0)
         val drop = c.holders.isEmpty()
         save(if (drop) copies.filter { it.id != c.id } else if (copies.any { it.id == c.id }) copies.map { if (it.id == c.id) c else it } else copies + c)
     }

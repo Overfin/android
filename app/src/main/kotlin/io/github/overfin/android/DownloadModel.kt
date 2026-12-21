@@ -539,6 +539,13 @@ object Holders {
             ?: c.holders.firstOrNull { it.state == Holder.HOLDING }?.profileId
             ?: c.holders.firstOrNull { it.state == Holder.WAITING }?.profileId
 
+    /**
+     * settled is c without the profiles that deleted it and have nothing left to report: kept until then only.
+     * Reports dropped for good (the copy changed, the title refused) left such a profile in the state for ever.
+     */
+    fun settled(c: StoredCopy): StoredCopy =
+        if (c.holders.any { !it.visible && it.reports.isEmpty() }) c.copy(holders = c.holders.filter { it.visible || it.reports.isNotEmpty() }) else c
+
     /** kept says whether a copy's media stays: a profile holds it, or waits for it. One refused it can't play it. */
     fun kept(c: StoredCopy): Boolean = c.holders.any { wants(it) }
 

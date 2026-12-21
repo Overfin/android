@@ -627,6 +627,19 @@ class QueueTest {
     }
 
     @Test
+    fun aProfileThatDeletedACopyGoesOnceItsReportsAreDone() {
+        // Ben deleted his with a report still to send; its fresh playback was refused for good (the copy changed),
+        // the report dropped: nothing keeps Ben's entry, nor the copy once nobody else holds it.
+        val ben = Holder("p2", Holder.REMOVED)
+        val c = copy("a", StoredCopy.COMPLETE, 1, holders = listOf(Holder("p1", Holder.HOLDING), ben))
+        assertEquals(listOf("p1"), Holders.settled(c).holders.map { it.profileId })
+        assertTrue(Holders.settled(c.copy(holders = listOf(ben))).holders.isEmpty())
+        // With its report still to send, it stays.
+        val waiting = c.withHolder(ben.copy(reports = listOf(Report(true, 1, 2))))
+        assertEquals(waiting, Holders.settled(waiting))
+    }
+
+    @Test
     fun aPieceNotReadyIsAskedAgainInPlace() {
         // The server's Retry-After, else a few seconds; within a minute either way.
         assertEquals(5_000L, Queue.segmentWait(503, "5", 0))
