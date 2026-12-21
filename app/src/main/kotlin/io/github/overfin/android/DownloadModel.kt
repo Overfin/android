@@ -109,7 +109,7 @@ data class PlayAnswer(
     companion object {
         /** parse reads an answer to ask; null when it breaks one of MSFP's musts (the caller then stops it and gives up). */
         fun parse(text: String, ask: Ask): PlayAnswer? = try {
-            val o = JSONObject(text)
+            val o = Json.obj(text) ?: throw JSONException("not plain JSON")
             val id = o.getString("id")
             val ticket = o.getString("ticket")
             val protocol = o.getString("protocol")
@@ -514,12 +514,8 @@ object Failures {
     /** problem reads a problem's type and detail from an answer's body; nulls when it's none. */
     fun problem(body: ByteArray?): Pair<String?, String?> {
         if (body == null || body.isEmpty() || body.size > 16_384) return null to null
-        return try {
-            val o = JSONObject(String(body, Charsets.UTF_8))
-            o.optStringOrNull("type") to o.optStringOrNull("detail")
-        } catch (_: JSONException) {
-            null to null
-        }
+        val o = Json.obj(String(body, Charsets.UTF_8)) ?: return null to null
+        return o.optStringOrNull("type") to o.optStringOrNull("detail")
     }
 }
 
@@ -701,15 +697,11 @@ data class BridgeCall(val id: String, val method: String, val args: JSONObject) 
         /** parse reads a call; null for one not of its form (then nothing answers). */
         fun parse(text: String): BridgeCall? {
             if (text.length > 64 * 1024) return null
-            return try {
-                val o = JSONObject(text)
-                val id = o.optString("id")
-                val method = o.optString("method")
-                if (!Ids.opaque(id) || method !in METHODS) return null
-                BridgeCall(id, method, o.optJSONObject("args") ?: JSONObject())
-            } catch (_: JSONException) {
-                null
-            }
+            val o = Json.obj(text) ?: return null
+            val id = o.optString("id")
+            val method = o.optString("method")
+            if (!Ids.opaque(id) || method !in METHODS) return null
+            return BridgeCall(id, method, o.optJSONObject("args") ?: JSONObject())
         }
 
         /**
@@ -722,6 +714,61 @@ data class BridgeCall(val id: String, val method: String, val args: JSONObject) 
         fun script(message: JSONObject): String =
             "window.__overfinDownloads && window.__overfinDownloads(" +
                 message.toString().replace("\u2028", "\\u2028").replace("\u2029", "\\u2029") + ");"
+    }
+}
+
+/**
+ * Json reads JSON from the page or a server only when it's plain JSON nested at most so deep: Android's org.json
+ * reads nesting by recursion, with no bound, so 64 KiB of brackets would end the app with a stack overflow. Plain:
+ * strings in double quotes, each one where a value or a name starts; nothing of org.json's leniency (comments,
+ * single quotes, words without quotes, backslashes outside strings), which would hide where strings are.
+ */
+object Json {
+    /** MOST is how deep what comes from a page or a server may nest. */
+    const val MOST = 32
+
+    fun plain(text: String, most: Int = MOST): Boolean {
+        var depth = 0
+        var inString = false
+        var escaped = false
+        // The last character outside strings (not a space), for where a string may start.
+        var last = ' '
+        for (ch in text) {
+            if (inString) {
+                when {
+                    escaped -> escaped = false
+                    ch == '\\' -> escaped = true
+                    ch == '"' -> {
+                        inString = false
+                        last = '"'
+                    }
+                }
+                continue
+            }
+            when (ch) {
+                ' ', '\t', '\n', '\r' -> continue
+                '"' -> {
+                    if (last != ' ' && last != '{' && last != '[' && last != ',' && last != ':') return false
+                    inString = true
+                    continue
+                }
+                '[', '{' -> if (++depth > most) return false
+                ']', '}' -> depth--
+                '\'', '/', '#', '\\', ';', '=' -> return false
+            }
+            last = ch
+        }
+        return true
+    }
+
+    /** obj reads an object, null when it isn't one of plain JSON. */
+    fun obj(text: String, most: Int = MOST): JSONObject? {
+        if (!plain(text, most)) return null
+        return try {
+            JSONObject(text)
+        } catch (_: JSONException) {
+            null
+        }
     }
 }
 

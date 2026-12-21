@@ -1,7 +1,6 @@
 package io.github.overfin.android
 
 import android.webkit.CookieManager
-import org.json.JSONException
 import org.json.JSONObject
 import java.io.ByteArrayOutputStream
 import java.io.IOException
@@ -19,21 +18,11 @@ class ServerApi(private val origin: String) {
         val text: String get() = String(body, Charsets.UTF_8)
         val ok: Boolean get() = status in 200..299
 
-        private val problem: JSONObject? by lazy {
-            try {
-                if (status >= 400 && body.isNotEmpty()) JSONObject(text) else null
-            } catch (_: JSONException) {
-                null
-            }
-        }
+        private val problem: JSONObject? by lazy { if (status >= 400 && body.isNotEmpty()) Json.obj(text) else null }
         val type: String? get() = problem?.optString("type")?.takeIf { it.isNotEmpty() }
         val detail: String? get() = problem?.optString("detail")?.takeIf { it.isNotEmpty() }
 
-        fun json(): JSONObject? = try {
-            JSONObject(text)
-        } catch (_: JSONException) {
-            null
-        }
+        fun json(): JSONObject? = Json.obj(text)
     }
 
     fun get(path: String, limit: Int = JSON_MOST, timeoutMs: Int = TIMEOUT): Answer = call("GET", "/api/v1$path", null, limit, timeoutMs)

@@ -392,6 +392,26 @@ class DownloadModelTest {
         assertTrue(script.startsWith("window.__overfinDownloads && window.__overfinDownloads({"))
     }
 
+    @Test
+    fun aPageNestingDeepIsNotReadAtAll() {
+        // Android's org.json reads nesting by recursion, without a bound: a page's 64 KiB of brackets would
+        // overflow the bridge thread's stack and end the app. Nothing that deep is read.
+        val deep = "[".repeat(40) + "]".repeat(40)
+        assertNull(BridgeCall.parse("""{"id":"r1","method":"info","args":{"x":$deep}}"""))
+        assertNull(BridgeCall.parse("[".repeat(30_000)))
+        assertNull(PlayAnswer.parse("""{"id":"play_1","ticket":"T","protocol":"file","method":"direct","etag":"e","x":$deep}""", file))
+        assertEquals(null to null, Failures.problem("""{"type":"ticket-refused","x":$deep}""".toByteArray()))
+        // Brackets in strings are text; what org.json would take leniently (comments, single quotes, words
+        // without quotes) could hide where a string is, and isn't read either.
+        assertTrue(Json.plain("""{"name":"[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[\"]]","list":[1,-2.5e3,true,null,{"a":"b"}]}"""))
+        assertFalse(Json.plain("""["x", """ + "[".repeat(40)))
+        assertFalse(Json.plain("""[x", """ + "[".repeat(40) + "]".repeat(40) + """, "y"]"""))
+        assertFalse(Json.plain("""['"', """ + "[".repeat(40) + "]".repeat(40) + """, '"']"""))
+        assertFalse(Json.plain("""[/* " */ """ + "[".repeat(40) + "]".repeat(40) + """ /* " */]"""))
+        assertFalse(Json.plain("""{a: 1}""".replace("a", "a\\")))
+        assertNotNull(BridgeCall.parse("""{"id":"r1","method":"held","args":{"profileId":"p","titleIds":["t1","t2"]}}"""))
+    }
+
     // ---- Labels ----
 
     @Test
