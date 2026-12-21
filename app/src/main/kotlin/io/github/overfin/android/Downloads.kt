@@ -458,7 +458,7 @@ object Downloads {
             put(c.copy(live = null, state = StoredCopy.REFUSED, reason = Refusal.UNAVAILABLE, peer = false))
             return
         }
-        val key = Store.key(c.origin, answer.facts, c.ask)
+        val key = Store.keyOf(c, answer.facts, copies)
         val twin = copies.firstOrNull { it.id != c.id && it.key == key }
         if (twin != null) {
             // What the server makes is another copy's here (asked otherwise, made the same): that one is this one's.

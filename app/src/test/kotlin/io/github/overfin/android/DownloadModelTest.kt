@@ -785,6 +785,30 @@ class QueueTest {
         assertTrue(Holders.askedAgain(stopped, "main", listOf("s5")).subtitlesDone)
     }
 
+    @Test
+    fun oneFileInTwoTitlesIsTwoCopiesHere() {
+        // Sintel and Tears of Steel hold the same file (one etag): Main downloaded Sintel; Teen asks Tears of Steel.
+        // Keyed the same, Teen's was merged into Sintel's, and Tears of Steel showed nothing.
+        val facts = Facts("e", "direct", "file", null, null)
+        val sintel = copy("a", StoredCopy.COMPLETE, 1).copy(ask = Ask("t_sintel", "v1", Ask.FILE))
+        val withKey = sintel.copy(key = Store.keyOf(sintel, facts, emptyList()), facts = facts)
+        // Keys as before for a copy of its own: what the device has stays as it is.
+        assertEquals(Store.key("https://media.example.org", facts, sintel.ask), withKey.key)
+        val tears = copy("b", StoredCopy.QUEUED, 2, holders = listOf(Holder("teen", Holder.HOLDING))).copy(ask = Ask("t_tears", "v2", Ask.FILE))
+        val tearsKey = Store.keyOf(tears, facts, listOf(withKey, tears))
+        assertNotEquals(withKey.key, tearsKey)
+        // Its next play keeps its key, whether or not Sintel's is still here.
+        val keyed = tears.copy(key = tearsKey, facts = facts)
+        assertEquals(tearsKey, Store.keyOf(keyed, facts, listOf(withKey, keyed)))
+        assertEquals(tearsKey, Store.keyOf(keyed, facts, listOf(keyed)))
+        // The same title asked otherwise and made the same is still that copy (merged).
+        val again = copy("c", StoredCopy.QUEUED, 3).copy(ask = Ask("t_sintel", "v1", Ask.FILE, audioTrack = "a1"))
+        assertEquals(withKey.key, Store.keyOf(again, facts, listOf(withKey, keyed, again)))
+        // And another ask of Tears of Steel is Teen's copy's.
+        val tears2 = copy("d", StoredCopy.QUEUED, 4).copy(ask = Ask("t_tears", "v2", Ask.FILE, audioTrack = "a1"))
+        assertEquals(tearsKey, Store.keyOf(tears2, facts, listOf(withKey, keyed, tears2)))
+    }
+
     // ---- A state kept by version 0.10.1 ----
 
     @Test
@@ -816,6 +840,16 @@ class QueueTest {
         val both = Holders.repaired(listOf(refused, second.copy(state = StoredCopy.REFUSED, live = null, reason = Refusal.FAILED))).first.single()
         assertEquals(StoredCopy.REFUSED, both.state)
         assertEquals(listOf(Holder.HOLDING, Holder.HOLDING), both.holders.map { it.state })
+        // Another title's (one file in two titles): its own, downloaded again under a key of its own.
+        val tears = second.copy(ask = Ask("t_tears", "v2", Ask.FILE))
+        val (split, stop) = Holders.repaired(listOf(first, tears))
+        assertEquals(listOf("a", "b"), split.map { it.id })
+        assertEquals(StoredCopy.QUEUED, split[1].state)
+        assertNull(split[1].key)
+        assertNull(split[1].live)
+        assertEquals(listOf("b"), stop.map { it.id })
+        assertEquals(listOf("p1", "p2"), split[1].holders.map { it.profileId })
+        assertEquals(listOf("p1"), split[0].holders.map { it.profileId })
         // A state without twins is read as it is.
         assertEquals(listOf(first, other), Holders.repaired(listOf(first, other)).first)
     }

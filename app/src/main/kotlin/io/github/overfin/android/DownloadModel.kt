@@ -405,11 +405,22 @@ object Store {
      * hours, a restart or a pause gives new addresses for the same pieces, never a new key; an answer whose facts
      * differ does.
      */
-    fun key(origin: String, facts: Facts, ask: Ask): String {
-        val text = listOf(origin, facts.etag, facts.method, facts.protocol, facts.audioTrack ?: "", effectiveCap(ask, facts)?.toString() ?: "", ask.maxHeight?.toString() ?: "")
+    fun key(origin: String, facts: Facts, ask: Ask, titleId: String? = null): String {
+        val text = (listOf(origin, facts.etag, facts.method, facts.protocol, facts.audioTrack ?: "", effectiveCap(ask, facts)?.toString() ?: "", ask.maxHeight?.toString() ?: "") + listOfNotNull(titleId))
             .joinToString("\n")
         val hash = MessageDigest.getInstance("SHA-256").digest(text.toByteArray())
         return hash.take(16).joinToString("") { "%02x".format(it) }
+    }
+
+    /**
+     * keyOf is the key of copy c's pieces, made as facts say: key, unless another title's copy here has that key (one
+     * file in two titles, one etag): then one of this title's own, kept from then on. Else the two were one copy,
+     * the second title's profiles that copy's, and their title showed nothing. Copies of their own keep their key.
+     */
+    fun keyOf(c: StoredCopy, facts: Facts, copies: List<StoredCopy>): String {
+        val base = key(c.origin, facts, c.ask)
+        val own = key(c.origin, facts, c.ask, c.ask.titleId)
+        return if (c.key == own || copies.any { it.id != c.id && it.key == base && it.ask.titleId != c.ask.titleId }) own else base
     }
 
     fun uri(key: String, piece: String) = "$SCHEME://$key/$piece"
@@ -624,6 +635,7 @@ object Holders {
  * - two copies keyed the same (a refused one asked again was a second copy): one, the complete one, else the one
  *   under way, else the first; the others' profiles are that one's, as merged. Else the one Media3 didn't mark
  *   complete stayed under way for ever, the queue held up behind it;
+ *   Another title's twin (one file in two titles) stays its title's, to be downloaded again under a key of its own;
  * - a profile waiting for a copy dropped (its first profile deleted it before it came): it waits no more.
  */
 fun Holders.repaired(copies: List<StoredCopy>): Pair<List<StoredCopy>, List<StoredCopy>> {
@@ -635,12 +647,20 @@ fun Holders.repaired(copies: List<StoredCopy>): Pair<List<StoredCopy>, List<Stor
         var kept = keeper
         for (t in twins) {
             if (t.id == keeper.id) continue
+            if (t.ask.titleId != keeper.ask.titleId) {
+                // Another title's (one file in two titles): its own, downloaded again under a key of its own
+                // (Store.keyOf); its playback stopped, its files deleted.
+                dropped += t
+                val again = t.copy(key = null, facts = null, live = null, subtitles = emptyList(), subtitlesDone = false, bytes = 0, tries = 0, retryAt = 0, failures = 0)
+                list = list.map { if (it.id == t.id) (if (t.state == StoredCopy.REFUSED) again else again.copy(state = StoredCopy.QUEUED)) else it }
+                continue
+            }
             // Merged as it is: one refused stays so (asked again, it's tried again), its new profiles holding it.
             val m = merged(kept, t).copy(ask = kept.ask, state = kept.state, reason = kept.reason, peer = kept.peer, retryAt = kept.retryAt, tries = kept.tries, failures = kept.failures)
             kept = if (kept.state == StoredCopy.REFUSED) m.copy(holders = m.holders.map { if (it.state == Holder.WAITING) it.copy(state = Holder.HOLDING) else it }) else m
         }
-        dropped += twins.filter { it.id != keeper.id }
-        val gone = dropped.map { it.id }.toSet()
+        val gone = twins.filter { it.id != keeper.id && it.ask.titleId == keeper.ask.titleId }.map { it.id }.toSet()
+        dropped += twins.filter { it.id in gone }
         list = list.filter { it.id !in gone }.map { if (it.id == keeper.id) kept else it }
     }
     list = list.mapNotNull { c ->
