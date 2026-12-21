@@ -709,4 +709,43 @@ class QueueTest {
             .copy(key = "0".repeat(32), facts = Facts("e", "direct", "file", null, null))
         assertEquals(listOf("p2", "p3"), Queue.reusing(listOf(shared), 10).map { it.second.profileId })
     }
+
+    // ---- Subtitles of a copy two profiles share ----
+
+    private fun sub(id: String, forced: Boolean = false) =
+        SubTrack(id, "text", JSONObject().put("id", id).put("forced", forced), 1, stored = true)
+
+    @Test
+    fun aProfileSeesTheSubtitlesItAskedForNotAnothersOnTheSameCopy() {
+        // Main asked French and German (the forced English comes along); Teen then asked for none.
+        val c0 = StoredCopy("a", "https://media.example.org", Ask("t1", "c1", Ask.FILE), listOf("s3", "s6", "s5"), TitleInfo("x", "movie"), JSONObject(), StoredCopy.COMPLETE, 1,
+            subtitles = listOf(sub("s3"), sub("s6"), sub("s5", forced = true)), subtitlesDone = true,
+            holders = listOf(Holder("main", Holder.HOLDING, subtitles = listOf("s3", "s6", "s5"))))
+        val c = Holders.waitingFor(Subtitles.asking(c0, listOf("s5")), "teen", listOf("s5"))
+        assertEquals("s3", Subtitles.shownFirst(c, "main"))
+        assertEquals("s5", Subtitles.shownFirst(c, "teen"))
+        // Kept from before profiles had their own (no list): the copy's, as before.
+        assertEquals("s3", Subtitles.shownFirst(c.withHolder(Holder("old", Holder.HOLDING)), "old"))
+    }
+
+    @Test
+    fun aProfileJoiningACopyGetsTheSubtitlesItLacks() {
+        val c0 = StoredCopy("a", "https://media.example.org", Ask("t1", "c1", Ask.FILE), listOf("s5"), TitleInfo("x", "movie"), JSONObject(), StoredCopy.COMPLETE, 1,
+            subtitles = listOf(sub("s5", forced = true)), subtitlesDone = true, holders = listOf(Holder("main", Holder.HOLDING, subtitles = listOf("s5"))))
+        val c = Holders.waitingFor(Subtitles.asking(c0, listOf("s3", "s5")), "teen", listOf("s3", "s5"))
+        assertEquals(listOf("s5", "s3"), c.subtitlesAsked)
+        assertEquals(listOf("s3"), Subtitles.missing(c, "teen"))
+        assertEquals(emptyList<String>(), Subtitles.missing(c, "main"))
+        // A profile kept from before (no list of its own) keeps the copy's, not the newcomer's French.
+        val old = c0.copy(holders = listOf(Holder("main", Holder.HOLDING)))
+        val joined = Holders.waitingFor(Subtitles.asking(old, listOf("s3", "s5")), "teen", listOf("s3", "s5"))
+        assertEquals("s5", Subtitles.shownFirst(joined.copy(subtitles = joined.subtitles + sub("s3")), "main"))
+        assertEquals("s3", Subtitles.shownFirst(joined.copy(subtitles = joined.subtitles + sub("s3")), "teen"))
+        // Asked again after a refusal: the same.
+        assertEquals(listOf("s3", "s5"), Holders.askedAgain(c0, "teen", listOf("s3", "s5")).holder("teen")?.subtitles)
+        // What a profile asked is kept in the state.
+        val h = Holder.fromJson(c.holder("teen")!!.toJson())
+        assertEquals(listOf("s3", "s5"), h.subtitles)
+        assertNull(Holder.fromJson(Holder("p", Holder.HOLDING).toJson()).subtitles)
+    }
 }

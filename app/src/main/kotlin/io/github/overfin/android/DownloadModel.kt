@@ -176,6 +176,9 @@ data class Holder(
     val reports: List<Report> = emptyList(),
     // Where its last viewing here was, to start from.
     val positionMs: Long = 0,
+    // The subtitle tracks this profile asked for (forced ones added): shown first in its player; null in a state
+    // kept from before, where the copy's are.
+    val subtitles: List<String>? = null,
 ) {
     /** visible says whether the profile sees the copy: not when it deleted it (kept until its reports are sent). */
     val visible: Boolean get() = state != REMOVED
@@ -184,6 +187,7 @@ data class Holder(
         .putOpt("playbackId", playbackId).put("playAt", playAt).putOpt("reason", reason).put("peer", peer)
         .put("retryAt", retryAt).put("positionMs", positionMs)
         .put("reports", JSONArray().apply { reports.forEach { put(it.toJson()) } })
+        .putOpt("subtitles", subtitles?.let { JSONArray(it) })
 
     companion object {
         /** HOLDING: the profile has the copy (or will, once it's downloaded). */
@@ -203,6 +207,7 @@ data class Holder(
             o.optStringOrNull("reason"), o.optBoolean("peer"), o.optLong("retryAt"),
             o.optJSONArray("reports")?.let { a -> (0 until a.length()).map { Report.fromJson(a.getJSONObject(it)) } } ?: emptyList(),
             o.optLong("positionMs"),
+            o.optJSONArray("subtitles")?.let { a -> (0 until a.length()).map { a.getString(it) }.filter { Ids.subtitle(it) } },
         )
     }
 }
@@ -554,10 +559,13 @@ object Holders {
      * for its own play. One that deleted it keeps its download playback while its reports wait: they go on it,
      * not on a fresh one (a play more, a download of the day counted, a conversion started for nothing).
      */
-    fun waitingFor(c: StoredCopy, profileId: String): StoredCopy {
+    fun waitingFor(c: StoredCopy, profileId: String, subtitles: List<String>? = null): StoredCopy {
         val h = c.holder(profileId)
         val kept = h?.takeIf { it.state == Holder.REMOVED && it.reports.isNotEmpty() }
-        return c.withHolder(Holder(profileId, Holder.WAITING, kept?.playbackId, kept?.playAt ?: 0, reports = h?.reports ?: emptyList(), positionMs = h?.positionMs ?: 0))
+        return c.withHolder(
+            Holder(profileId, Holder.WAITING, kept?.playbackId, kept?.playAt ?: 0, reports = h?.reports ?: emptyList(), positionMs = h?.positionMs ?: 0,
+                subtitles = subtitles ?: h?.subtitles),
+        )
     }
 
     /**
@@ -565,10 +573,13 @@ object Holders {
      * has kept, the profile holding it. A second copy beside it would be keyed the same (Store.key): both one
      * download for Media3, the second never told it's complete, and holding the queue up for ever.
      */
-    fun askedAgain(c: StoredCopy, profileId: String): StoredCopy {
+    fun askedAgain(c: StoredCopy, profileId: String, subtitles: List<String>? = null): StoredCopy {
         val h = c.holder(profileId)
         val again = c.copy(state = StoredCopy.QUEUED, live = null, reason = null, peer = false, pause = null, retryAt = 0, tries = 0, failures = 0)
-        return again.withHolder(Holder(profileId, Holder.HOLDING, h?.playbackId, h?.playAt ?: 0, reports = h?.reports ?: emptyList(), positionMs = h?.positionMs ?: 0))
+        return again.withHolder(
+            Holder(profileId, Holder.HOLDING, h?.playbackId, h?.playAt ?: 0, reports = h?.reports ?: emptyList(), positionMs = h?.positionMs ?: 0,
+                subtitles = subtitles ?: h?.subtitles),
+        )
     }
 
     /**
@@ -583,6 +594,29 @@ object Holders {
         }
         return c
     }
+}
+
+/**
+ * Subtitles says which of a shared copy's subtitle tracks are whose: each profile asks for its own in the dialog, the
+ * copy holds them all. Another profile's choice is neither shown first to it nor taken as its own.
+ */
+object Subtitles {
+    /**
+     * asking is c with tracks a profile asked for among those it's to fetch (those it has stay). Profiles kept from
+     * before had the copy's: those stay theirs, not the newcomer's too.
+     */
+    fun asking(c: StoredCopy, subtitles: List<String>): StoredCopy =
+        c.copy(subtitlesAsked = (c.subtitlesAsked + subtitles).distinct(), holders = c.holders.map { if (it.subtitles == null) it.copy(subtitles = c.subtitlesAsked) else it })
+
+    /** shownFirst is the track the player shows a profile at first: one it asked for, else a forced one, else none. */
+    fun shownFirst(c: StoredCopy, profileId: String): String? {
+        val asked = c.holder(profileId)?.subtitles ?: c.subtitlesAsked
+        return (c.subtitles.firstOrNull { it.id in asked && !it.forced } ?: c.subtitles.firstOrNull { it.forced })?.id
+    }
+
+    /** missing are the tracks a profile asked for that the copy hasn't got: fetched under its own play's ticket. */
+    fun missing(c: StoredCopy, profileId: String): List<String> =
+        c.holder(profileId)?.subtitles.orEmpty().filter { id -> c.subtitles.none { it.id == id } }
 }
 
 /** SubtitleAnswer reads the server's answer to a subtitle track or a stretch of pictures, fetched under a ticket. */

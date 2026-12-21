@@ -262,17 +262,21 @@ object Downloads {
         // A copy of several parts is never delivered as a file: only converted.
         if (!ask.converted && copy.optInt("parts", 1) > 1) return Result("not-found")
         val etag = copy.optString("etag")
+        val forced = copy.optJSONArray("subtitleTracks")?.let { a -> (0 until a.length()).mapNotNull { a.optJSONObject(it) } }
+            ?.filter { it.optBoolean("forced") }?.map { it.optString("id") } ?: emptyList()
+        val asked = (subtitles + forced).distinct().filter { Ids.subtitle(it) }
         val have = copies.firstOrNull { it.origin == origin && it.ask == ask && it.state != GONE && (it.facts == null || it.facts.etag == etag) }
         if (have != null && have.state == StoredCopy.REFUSED) {
             // Asked again: tried again, with what it has.
-            update(have.id) { Holders.askedAgain(it, profileId) }
+            update(have.id) { Holders.askedAgain(Subtitles.asking(it, asked), profileId, asked) }
             later(0)
             return Result()
         }
         if (have != null) {
             val h = have.holder(profileId)
             if (h != null && h.visible && h.state != Holder.REFUSED) return Result()
-            update(have.id) { Holders.waitingFor(it, profileId) }
+            // Another profile's copy: this one's subtitles are its own, those the copy lacks fetched with its play.
+            update(have.id) { Holders.waitingFor(Subtitles.asking(it, asked), profileId, asked) }
             later(0)
             return Result()
         }
@@ -280,13 +284,11 @@ object Downloads {
         val need = Space.need(ask, copy.optLong("size"), durationMs)
         val free = free() - reserved()
         if (need > free) return Result("no-space", need, maxOf(free, 0))
-        val forced = copy.optJSONArray("subtitleTracks")?.let { a -> (0 until a.length()).mapNotNull { a.optJSONObject(it) } }
-            ?.filter { it.optBoolean("forced") }?.map { it.optString("id") } ?: emptyList()
         val c = StoredCopy(
             id = UUID.randomUUID().toString().replace("-", ""),
-            origin = origin, ask = ask, subtitlesAsked = (subtitles + forced).distinct().filter { Ids.subtitle(it) },
+            origin = origin, ask = ask, subtitlesAsked = asked,
             title = TitleInfo.of(title, durationMs), copy = copy, state = StoredCopy.QUEUED,
-            addedAt = System.currentTimeMillis(), holders = listOf(Holder(profileId, Holder.HOLDING)), expectedBytes = need,
+            addedAt = System.currentTimeMillis(), holders = listOf(Holder(profileId, Holder.HOLDING, subtitles = asked)), expectedBytes = need,
         )
         save(copies + c)
         later(0)
@@ -550,9 +552,15 @@ object Downloads {
         }
         val answer = PlayAnswer.parse(a.text, c.ask)
         val id = answer?.id ?: a.json()?.optString("id")?.takeIf { Ids.opaque(it) }
-        id?.let { stop(api, it) }
-        val stored = c.facts ?: return
+        val stored = c.facts
+        if (stored == null) {
+            id?.let { stop(api, it) }
+            return
+        }
         val verdict = answer?.let { Reuse.verdict(stored, c.ask, it.facts) }
+        // The subtitles this profile asked for that the copy hasn't got, fetched under its own ticket before its stop.
+        if (verdict == Reuse.Verdict.SAME) fetchMissing(c, h.profileId, answer)
+        id?.let { stop(api, it) }
         update(c.id) {
             it.withHolder(
                 when (verdict) {
@@ -585,38 +593,57 @@ object Downloads {
         var tracks = c.subtitles
         for (t in c.subtitles) {
             if (t.stored) continue
-            var kept = true
-            if (t.form == "text") {
-                val a = api.get("/stream/${live.ticket}/subtitles/${t.id}/whole", TEXT_MOST, 120_000)
-                when (SubtitleAnswer.of(a.status, a.type)) {
-                    SubtitleAnswer.STORED -> if (!written(File(dir, "${t.id}.vtt"), a.body)) return ServerApi.Answer(0)
-                    SubtitleAnswer.NOT_SERVED -> kept = false
-                    else -> return a
-                }
-            } else {
-                val trackDir = File(dir, t.id).apply { mkdirs() }
-                for (part in 0 until t.parts) {
-                    val file = File(trackDir, "$part.pgs")
-                    if (file.isFile) continue
-                    val a = api.get("/stream/${live.ticket}/pictures/${t.id}/$part", PICTURES_MOST, 120_000)
-                    val got = SubtitleAnswer.of(a.status, a.type)
-                    if (got == SubtitleAnswer.NOT_SERVED && part == 0) {
-                        kept = false
-                        break
-                    }
-                    when (got) {
-                        SubtitleAnswer.STORED -> if (!written(file, a.body)) return ServerApi.Answer(0)
-                        // A stretch with nothing in it.
-                        SubtitleAnswer.NOT_SERVED -> if (!written(file, ByteArray(0))) return ServerApi.Answer(0)
-                        else -> return a
-                    }
-                }
-            }
+            val kept = fetchTrack(api, live.ticket, dir, t).let { (kept, stopped) -> stopped?.let { return it }; kept }
             tracks = tracks.map { if (it.id == t.id) it.copy(stored = kept) else it }
             update(c.id) { it.copy(subtitles = tracks) }
         }
         update(c.id) { it.copy(subtitles = tracks.filter { it.stored }, subtitlesDone = true) }
         return null
+    }
+
+    // fetchTrack fetches one subtitle track under a ticket: whether it's kept (false: not served), or the answer
+    // that stopped it (status 0: not written, the storage full).
+    private fun fetchTrack(api: ServerApi, ticket: String, dir: File, t: SubTrack): Pair<Boolean, ServerApi.Answer?> {
+        if (t.form == "text") {
+            val a = api.get("/stream/$ticket/subtitles/${t.id}/whole", TEXT_MOST, 120_000)
+            return when (SubtitleAnswer.of(a.status, a.type)) {
+                SubtitleAnswer.STORED -> if (written(File(dir, "${t.id}.vtt"), a.body)) true to null else false to ServerApi.Answer(0)
+                SubtitleAnswer.NOT_SERVED -> false to null
+                else -> false to a
+            }
+        }
+        val trackDir = File(dir, t.id).apply { mkdirs() }
+        for (part in 0 until t.parts) {
+            val file = File(trackDir, "$part.pgs")
+            if (file.isFile) continue
+            val a = api.get("/stream/$ticket/pictures/${t.id}/$part", PICTURES_MOST, 120_000)
+            val got = SubtitleAnswer.of(a.status, a.type)
+            if (got == SubtitleAnswer.NOT_SERVED && part == 0) return false to null
+            when (got) {
+                SubtitleAnswer.STORED -> if (!written(file, a.body)) return false to ServerApi.Answer(0)
+                // A stretch with nothing in it.
+                SubtitleAnswer.NOT_SERVED -> if (!written(file, ByteArray(0))) return false to ServerApi.Answer(0)
+                else -> return false to a
+            }
+        }
+        return true to null
+    }
+
+    // fetchMissing fetches, under a profile's own play of a copy the device has, the subtitle tracks it asked for
+    // that the copy lacks. One that fails is left out: the profile has the copy without it.
+    private fun fetchMissing(c: StoredCopy, profileId: String, answer: PlayAnswer) {
+        val missing = Subtitles.missing(c, profileId)
+        if (missing.isEmpty()) return
+        val api = ServerApi(c.origin)
+        val dir = subtitleDir(c).apply { mkdirs() }
+        val tracks = c.copy.optJSONArray("subtitleTracks")?.let { a -> (0 until a.length()).mapNotNull { a.optJSONObject(it) } } ?: emptyList()
+        val parts = Stretches.count(c.title.durationMs)
+        for (id in missing) {
+            val form = answer.subtitles[id] ?: continue
+            val t = SubTrack(id, form, tracks.firstOrNull { it.optString("id") == id } ?: JSONObject().put("id", id), if (form == "picture") parts else 1)
+            val (kept, _) = fetchTrack(api, answer.ticket, dir, t)
+            if (kept) update(c.id) { now -> if (now.subtitles.any { it.id == id }) now else now.copy(subtitles = now.subtitles + t.copy(stored = true)) }
+        }
     }
 
     private fun fetchImage(c: StoredCopy) {
