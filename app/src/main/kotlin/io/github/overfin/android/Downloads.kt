@@ -771,10 +771,11 @@ object Downloads {
 
     private fun subtitleBytes(c: StoredCopy): Long = subtitleDir(c).walkTopDown().filter { it.isFile }.sumOf { it.length() }
 
-    // What the downloads waiting or under way still need.
-    private fun reserved(except: String? = null): Long =
-        copies.filter { it.id != except && (it.state == StoredCopy.QUEUED || it.state == StoredCopy.DOWNLOADING) }
-            .sumOf { maxOf(0L, it.expectedBytes - stored(it)) }
+    // What the downloads waiting or under way still need (a new one's ask); those still to come before the one
+    // starting (its play).
+    private fun reserved(): Long = Space.reserving(copies).sumOf { maxOf(0L, it.expectedBytes - stored(it)) }
+
+    private fun reserved(starting: String): Long = Space.ahead(copies, starting).sumOf { maxOf(0L, it.expectedBytes - stored(it)) }
 
     private fun update(id: String, change: (StoredCopy) -> StoredCopy) {
         val c = byId(id) ?: return

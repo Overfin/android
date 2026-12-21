@@ -579,6 +579,21 @@ class QueueTest {
     }
 
     @Test
+    fun aDownloadStartingLeavesRoomOnlyForThoseUnderWay() {
+        // Two films asked while both fit; then the device's space shrank (another app): room for one. The first
+        // to start doesn't leave room for the second, queued after it, nor the second for the first, paused.
+        val a = copy("a", StoredCopy.QUEUED, 1).copy(expectedBytes = 3)
+        val b = copy("b", StoredCopy.QUEUED, 2).copy(expectedBytes = 3)
+        assertTrue(Space.ahead(listOf(a, b), "a").isEmpty())
+        assertTrue(Space.ahead(listOf(a.copy(pause = StoredCopy.SPACE), b), "b").isEmpty())
+        // One under way that waits for its next try goes on later: room is left for it.
+        val busy = a.copy(state = StoredCopy.DOWNLOADING, reason = Refusal.BUSY, retryAt = 50)
+        assertEquals(listOf("a"), Space.ahead(listOf(busy, b), "b").map { it.id })
+        // A new ask leaves room for all those waiting or under way.
+        assertEquals(listOf("a", "b"), Space.reserving(listOf(a.copy(pause = StoredCopy.SPACE), b, copy("c", StoredCopy.COMPLETE, 3))).map { it.id })
+    }
+
+    @Test
     fun aPieceNotReadyIsAskedAgainInPlace() {
         // The server's Retry-After, else a few seconds; within a minute either way.
         assertEquals(5_000L, Queue.segmentWait(503, "5", 0))

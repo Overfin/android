@@ -682,6 +682,18 @@ object Reports {
 
 /** Space reckons what a download takes on the device. */
 object Space {
+    /** reserving are the downloads a new one's ask leaves room for: those waiting or under way. */
+    fun reserving(copies: List<StoredCopy>): List<StoredCopy> =
+        copies.filter { it.state == StoredCopy.QUEUED || it.state == StoredCopy.DOWNLOADING }
+
+    /**
+     * ahead are those a download starting leaves room for: the others under way, which go on (one waiting for
+     * its next try). Not those queued after it, nor those paused: with them reckoned, two that each fit but not
+     * together were each paused for want of space, and a resume paused them again.
+     */
+    fun ahead(copies: List<StoredCopy>, starting: String): List<StoredCopy> =
+        copies.filter { it.id != starting && it.state == StoredCopy.DOWNLOADING && it.pause == null }
+
     // A conversion's audio comes on top of the video's cap: its most, for any channels.
     const val AUDIO_KBPS = 512
 
