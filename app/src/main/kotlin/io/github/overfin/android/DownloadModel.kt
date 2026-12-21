@@ -22,6 +22,9 @@ data class Ask(
 ) {
     val converted: Boolean get() = delivery == TRANSCODE
 
+    /** sameExceptVersion says whether o asks the same as this but for the copy's id (its server gave it a new one). */
+    fun sameExceptVersion(o: Ask): Boolean = copy(versionId = o.versionId) == o
+
     /** playBody is the play request for a profile: MSFP's, with Overfin's titleId and the profile it's for. */
     fun playBody(profileId: String): JSONObject {
         val body = JSONObject()
@@ -573,6 +576,14 @@ object Holders {
      * has kept, the profile holding it. A second copy beside it would be keyed the same (Store.key): both one
      * download for Media3, the second never told it's complete, and holding the queue up for ever.
      */
+    /**
+     * isCopy says whether c is the copy a profile asks for (ask, the copy's etag now): asked the same, or the same
+     * but under a new id of the copy (its server paired again, its file read again) with the same etag. Asked under
+     * its old id it would only be refused, and a copy beside it keyed the same.
+     */
+    fun isCopy(c: StoredCopy, ask: Ask, etag: String): Boolean =
+        (c.ask == ask && (c.facts == null || c.facts.etag == etag)) || (c.facts != null && c.facts.etag == etag && c.ask.sameExceptVersion(ask))
+
     fun askedAgain(c: StoredCopy, profileId: String, subtitles: List<String>? = null): StoredCopy {
         val h = c.holder(profileId)
         val again = c.copy(state = StoredCopy.QUEUED, live = null, reason = null, peer = false, pause = null, retryAt = 0, tries = 0, failures = 0)
@@ -588,6 +599,8 @@ object Holders {
      */
     fun merged(into: StoredCopy, from: StoredCopy): StoredCopy {
         var c = if (into.state == StoredCopy.REFUSED) into.copy(state = StoredCopy.QUEUED, reason = null, peer = false, retryAt = 0, tries = 0, failures = 0) else into
+        // The same title's: asked as the server just answered (its copy's id may be new), not as before.
+        if (into.ask.titleId == from.ask.titleId) c = c.copy(ask = from.ask)
         for (h in from.holders.filter { wants(it) }) {
             if (wants(c.holder(h.profileId))) continue
             c = c.withHolder(Holder(h.profileId, Holder.WAITING, reports = c.holder(h.profileId)?.reports.orEmpty() + h.reports))

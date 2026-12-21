@@ -748,4 +748,29 @@ class QueueTest {
         assertEquals(listOf("s3", "s5"), h.subtitles)
         assertNull(Holder.fromJson(Holder("p", Holder.HOLDING).toJson()).subtitles)
     }
+
+    // ---- A copy whose id changed on its server (a paired server paired again, a file read again) ----
+
+    @Test
+    fun aCopyAskedUnderItsNewIdIsTheOneTheDeviceHas() {
+        val before = Ask("t1", "v-old", Ask.FILE)
+        val now = Ask("t1", "v-new", Ask.FILE)
+        assertTrue(before.sameExceptVersion(now))
+        assertFalse(before.sameExceptVersion(Ask("t2", "v-new", Ask.FILE)))
+        assertFalse(before.sameExceptVersion(Ask("t1", "v-new", Ask.TRANSCODE, maxHeight = 480, maxBitrateKbps = 2000)))
+        // The copy refused under its old id (the pairing ended) is found by the new one, with the same etag, and asked
+        // under it from then on: its old id would only be refused again.
+        val old = StoredCopy("a", "https://media.example.org", before, emptyList(), TitleInfo("x", "movie"), JSONObject(), StoredCopy.REFUSED, 1,
+            facts = Facts("etag1", "direct", "file", null, null), holders = listOf(Holder("p1", Holder.HOLDING)))
+        assertTrue(Holders.isCopy(old, now, "etag1"))
+        assertFalse(Holders.isCopy(old, now, "etag2"))
+        assertTrue(Holders.isCopy(old.copy(facts = null), before, "etag2"))
+        assertFalse(Holders.isCopy(old.copy(facts = null), now, "etag1"))
+        assertEquals(now, Holders.askedAgain(old.copy(ask = now), "p1").ask)
+        // An answer keyed as that copy, asked under the new id: the copy kept is asked under the new id.
+        val fresh = old.copy(id = "b", ask = now, state = StoredCopy.QUEUED, holders = listOf(Holder("p1", Holder.HOLDING)))
+        assertEquals(now, Holders.merged(old, fresh).ask)
+        // Another title's copy keyed the same (one file in two titles) keeps its own.
+        assertEquals(before, Holders.merged(old, fresh.copy(ask = Ask("t2", "v-new", Ask.FILE))).ask)
+    }
 }

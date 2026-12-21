@@ -265,10 +265,10 @@ object Downloads {
         val forced = copy.optJSONArray("subtitleTracks")?.let { a -> (0 until a.length()).mapNotNull { a.optJSONObject(it) } }
             ?.filter { it.optBoolean("forced") }?.map { it.optString("id") } ?: emptyList()
         val asked = (subtitles + forced).distinct().filter { Ids.subtitle(it) }
-        val have = copies.firstOrNull { it.origin == origin && it.ask == ask && it.state != GONE && (it.facts == null || it.facts.etag == etag) }
+        val have = copies.firstOrNull { it.origin == origin && it.state != GONE && Holders.isCopy(it, ask, etag) }
         if (have != null && have.state == StoredCopy.REFUSED) {
-            // Asked again: tried again, with what it has.
-            update(have.id) { Holders.askedAgain(Subtitles.asking(it, asked), profileId, asked) }
+            // Asked again: tried again, with what it has (under the copy's id now).
+            update(have.id) { Holders.askedAgain(Subtitles.asking(it.copy(ask = ask), asked), profileId, asked) }
             later(0)
             return Result()
         }
@@ -276,7 +276,7 @@ object Downloads {
             val h = have.holder(profileId)
             if (h != null && h.visible && h.state != Holder.REFUSED) return Result()
             // Another profile's copy: this one's subtitles are its own, those the copy lacks fetched with its play.
-            update(have.id) { Holders.waitingFor(Subtitles.asking(it, asked), profileId, asked) }
+            update(have.id) { Holders.waitingFor(Subtitles.asking(it.copy(ask = ask), asked), profileId, asked) }
             later(0)
             return Result()
         }
