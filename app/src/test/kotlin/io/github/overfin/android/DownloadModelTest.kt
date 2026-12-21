@@ -785,6 +785,51 @@ class QueueTest {
         assertTrue(Holders.askedAgain(stopped, "main", listOf("s5")).subtitlesDone)
     }
 
+    // ---- A state kept by version 0.10.1 ----
+
+    @Test
+    fun twoCopiesKeyedTheSameBy0101AreOneOnceRead() {
+        // 0.10.1 made a second copy of a refused one asked again, keyed the same. Media3 completed the key: the first
+        // was marked complete, the second stayed downloading for ever, holding the queue up.
+        val key = "0".repeat(32)
+        val facts = Facts("e", "direct", "file", null, null)
+        val first = copy("a", StoredCopy.COMPLETE, 1, holders = listOf(Holder("p1", Holder.HOLDING, "play_1", 10))).copy(key = key, facts = facts)
+        val second = copy("b", StoredCopy.DOWNLOADING, 2, holders = listOf(Holder("p1", Holder.HOLDING, "play_2", 20), Holder("p2", Holder.HOLDING, subtitles = listOf("s3"))))
+            .copy(key = key, facts = facts, live = Live("play_2", "T", "p1", 20))
+        val other = copy("c", StoredCopy.QUEUED, 3)
+        val (list, dropped) = Holders.repaired(listOf(first, second, other))
+        assertEquals(listOf("a", "c"), list.map { it.id })
+        assertEquals(listOf("b"), dropped.map { it.id })
+        val kept = list[0]
+        assertEquals(StoredCopy.COMPLETE, kept.state)
+        assertEquals(Holder.HOLDING, kept.holder("p1")?.state)
+        assertEquals("play_1", kept.holder("p1")?.playbackId)
+        // Another profile of the second gets the copy through its own play, with its own subtitles.
+        assertEquals(Holder.WAITING, kept.holder("p2")?.state)
+        assertEquals(listOf("s3"), Subtitles.missing(kept, "p2"))
+        // The queue goes on to the next.
+        assertEquals("c", Queue.current(list, 10)?.id)
+        // Neither complete: the one under way is kept.
+        val refused = first.copy(state = StoredCopy.REFUSED, reason = Refusal.STOPPED)
+        assertEquals(listOf("b", "c"), Holders.repaired(listOf(refused, second, other)).first.map { it.id })
+        // Both refused: one, refused still, held by the profiles of both.
+        val both = Holders.repaired(listOf(refused, second.copy(state = StoredCopy.REFUSED, live = null, reason = Refusal.FAILED))).first.single()
+        assertEquals(StoredCopy.REFUSED, both.state)
+        assertEquals(listOf(Holder.HOLDING, Holder.HOLDING), both.holders.map { it.state })
+        // A state without twins is read as it is.
+        assertEquals(listOf(first, other), Holders.repaired(listOf(first, other)).first)
+    }
+
+    @Test
+    fun aProfileLeftWaitingFor0101sDroppedCopyWaitsNoMore() {
+        // 0.10.1 dropped a copy its first profile deleted before it came, the second left waiting for it for ever.
+        val gone = copy("a", StoredCopy.GONE, 1, holders = listOf(Holder("p2", Holder.WAITING)))
+        assertTrue(Holders.repaired(listOf(gone)).first.isEmpty())
+        // With reports still to send, they are, then it goes.
+        val reporting = gone.copy(holders = listOf(Holder("p2", Holder.WAITING, reports = listOf(Report(true, 1, 2)))))
+        assertEquals(Holder.REMOVED, Holders.repaired(listOf(reporting)).first.single().holder("p2")?.state)
+    }
+
     // ---- A copy whose id changed on its server (a paired server paired again, a file read again) ----
 
     @Test

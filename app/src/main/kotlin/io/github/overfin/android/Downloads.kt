@@ -117,12 +117,21 @@ object Downloads {
             requirements = requirements()
             addListener(Media3Listener())
         }
-        copies = StoredCopy.decode(stateFile().takeIf { it.isFile }?.readText())
+        val (read, dropped) = Holders.repaired(StoredCopy.decode(stateFile().takeIf { it.isFile }?.readText()))
+        copies = read
         app.getSystemService(ConnectivityManager::class.java).registerDefaultNetworkCallback(object : ConnectivityManager.NetworkCallback() {
             override fun onAvailable(network: Network) = later(2_000)
             override fun onCapabilitiesChanged(network: Network, caps: NetworkCapabilities) = later(2_000)
         })
-        worker.execute { pump() }
+        worker.execute {
+            // Twins a state of 0.10.1 kept: their playbacks stopped, their own files deleted, never the pieces
+            // they shared with the copy kept.
+            if (dropped.isNotEmpty()) {
+                dropped.forEach { stopLive(it); subtitleDir(it).deleteRecursively(); imageFile(it).delete() }
+                save(copies)
+            }
+            pump()
+        }
         return this
     }
 
@@ -794,8 +803,7 @@ object Downloads {
 
     // ---- Keeping the state ----
 
-    // GONE: a copy whose media is deleted, kept for its profiles' reports still to send.
-    private const val GONE = "gone"
+    private const val GONE = StoredCopy.GONE
 
     private fun dropMedia(c: StoredCopy): StoredCopy {
         stopLive(c)

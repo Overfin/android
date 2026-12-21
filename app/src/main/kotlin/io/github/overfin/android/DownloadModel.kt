@@ -336,6 +336,9 @@ data class StoredCopy(
         const val COMPLETE = "complete"
         const val REFUSED = "refused"
 
+        // GONE: its media deleted, kept for its profiles' reports still to send.
+        const val GONE = "gone"
+
         const val USER = "user"
         const val SPACE = "space"
 
@@ -613,6 +616,45 @@ object Holders {
         }
         return c
     }
+}
+
+/**
+ * repaired is a state as version 0.10.1 may have kept it, made right (the rest as it is), with the copies it
+ * dropped (their playbacks to stop, their files to delete):
+ * - two copies keyed the same (a refused one asked again was a second copy): one, the complete one, else the one
+ *   under way, else the first; the others' profiles are that one's, as merged. Else the one Media3 didn't mark
+ *   complete stayed under way for ever, the queue held up behind it;
+ * - a profile waiting for a copy dropped (its first profile deleted it before it came): it waits no more.
+ */
+fun Holders.repaired(copies: List<StoredCopy>): Pair<List<StoredCopy>, List<StoredCopy>> {
+    val dropped = ArrayList<StoredCopy>()
+    var list = copies
+    for ((key, twins) in copies.filter { it.key != null }.groupBy { it.key }) {
+        if (key == null || twins.size < 2) continue
+        val keeper = twins.firstOrNull { it.complete } ?: twins.firstOrNull { it.live != null } ?: twins.first()
+        var kept = keeper
+        for (t in twins) {
+            if (t.id == keeper.id) continue
+            // Merged as it is: one refused stays so (asked again, it's tried again), its new profiles holding it.
+            val m = merged(kept, t).copy(ask = kept.ask, state = kept.state, reason = kept.reason, peer = kept.peer, retryAt = kept.retryAt, tries = kept.tries, failures = kept.failures)
+            kept = if (kept.state == StoredCopy.REFUSED) m.copy(holders = m.holders.map { if (it.state == Holder.WAITING) it.copy(state = Holder.HOLDING) else it }) else m
+        }
+        dropped += twins.filter { it.id != keeper.id }
+        val gone = dropped.map { it.id }.toSet()
+        list = list.filter { it.id !in gone }.map { if (it.id == keeper.id) kept else it }
+    }
+    list = list.mapNotNull { c ->
+        if (c.state != StoredCopy.GONE || c.holders.none { it.state == Holder.WAITING }) return@mapNotNull c
+        val left = c.holders.mapNotNull { h ->
+            when {
+                h.state != Holder.WAITING -> h
+                h.reports.isEmpty() -> null
+                else -> h.copy(state = Holder.REMOVED)
+            }
+        }
+        if (left.isEmpty()) null else c.copy(holders = left)
+    }
+    return list to dropped
 }
 
 /**
