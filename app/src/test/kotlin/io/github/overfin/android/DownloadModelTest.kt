@@ -412,6 +412,27 @@ class DownloadModelTest {
         assertNotNull(BridgeCall.parse("""{"id":"r1","method":"held","args":{"profileId":"p","titleIds":["t1","t2"]}}"""))
     }
 
+    @Test
+    fun aTaskThatThrowsEndsOnlyItself() {
+        // Android ends the app on an exception no one catches, on any thread: the downloads' tasks (a state
+        // written with the storage full) never reach the thread's handler, and the next task runs.
+        val reached = java.util.concurrent.atomic.AtomicBoolean(false)
+        val before = Thread.getDefaultUncaughtExceptionHandler()
+        Thread.setDefaultUncaughtExceptionHandler { _, _ -> reached.set(true) }
+        try {
+            val lane = Lane("test")
+            val next = java.util.concurrent.CountDownLatch(1)
+            lane.execute { throw java.io.IOException("No space left on device") }
+            lane.execute { throw IllegalStateException("x") }
+            lane.execute { next.countDown() }
+            assertTrue(next.await(5, java.util.concurrent.TimeUnit.SECONDS))
+            Thread.sleep(100)
+            assertFalse(reached.get())
+        } finally {
+            Thread.setDefaultUncaughtExceptionHandler(before)
+        }
+    }
+
     // ---- Labels ----
 
     @Test

@@ -37,7 +37,6 @@ import java.io.IOException
 import java.io.InterruptedIOException
 import java.util.UUID
 import java.util.concurrent.CopyOnWriteArrayList
-import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 
 /**
@@ -74,10 +73,10 @@ object Downloads {
 
     private lateinit var app: Context
     private val main = Handler(Looper.getMainLooper())
-    private val worker: ExecutorService = Executors.newSingleThreadExecutor { Thread(it, "downloads").apply { isDaemon = true } }
+    private val worker = Lane("downloads")
 
     /** reader reads stored subtitles for the screens and the site, apart from the worker's network calls. */
-    val reader: ExecutorService = Executors.newSingleThreadExecutor { Thread(it, "downloads-read").apply { isDaemon = true } }
+    val reader = Lane("downloads-read")
 
     /** copies is what the device keeps, as last saved. */
     @Volatile
@@ -232,7 +231,14 @@ object Downloads {
      * too, once its own play is answered.
      */
     fun enqueue(origin: String, profileId: String, ask: Ask, subtitles: List<String>, done: (Result) -> Unit) = worker.execute {
-        done(enqueueNow(origin, profileId, ask, subtitles))
+        done(
+            try {
+                enqueueNow(origin, profileId, ask, subtitles)
+            } catch (_: IOException) {
+                // The device's storage full as the state is written.
+                Result("no-space", 0, maxOf(free(), 0))
+            },
+        )
         notifyChanged()
     }
 
@@ -536,7 +542,7 @@ object Downloads {
             if (t.form == "text") {
                 val a = api.get("/stream/${live.ticket}/subtitles/${t.id}/whole", TEXT_MOST, 120_000)
                 when {
-                    a.status == 200 -> File(dir, "${t.id}.vtt").writeBytes(a.body)
+                    a.status == 200 -> if (!written(File(dir, "${t.id}.vtt"), a.body)) return false
                     a.status == 404 -> kept = false
                     else -> return false
                 }
@@ -547,12 +553,12 @@ object Downloads {
                     if (file.isFile) continue
                     val a = api.get("/stream/${live.ticket}/pictures/${t.id}/$part", PICTURES_MOST, 120_000)
                     when {
-                        a.status == 200 -> writeAtomically(file, a.body)
+                        a.status == 200 -> if (!written(file, a.body)) return false
                         a.status == 404 && part == 0 -> {
                             kept = false
                             break
                         }
-                        a.status == 404 -> writeAtomically(file, ByteArray(0))
+                        a.status == 404 -> if (!written(file, ByteArray(0))) return false
                         else -> return false
                     }
                 }
@@ -569,10 +575,7 @@ object Downloads {
         val file = imageFile(c)
         if (file.isFile) return
         val a = ServerApi(c.origin).image(address)
-        if (a.status == 200 && a.body.isNotEmpty()) {
-            file.parentFile?.mkdirs()
-            writeAtomically(file, a.body)
-        }
+        if (a.status == 200 && a.body.isNotEmpty()) written(file, a.body)
     }
 
     // Media3 has every piece: the download's stop (without at: it has the copy).
@@ -742,8 +745,20 @@ object Downloads {
     @Synchronized
     private fun save(list: List<StoredCopy>) {
         copies = list
-        writeAtomically(stateFile(), StoredCopy.encode(list).toByteArray())
+        try {
+            writeAtomically(stateFile(), StoredCopy.encode(list).toByteArray())
+        } catch (_: IOException) {
+            // The device's storage full: the state holds on here, and is written with the next change.
+        }
         notifyChanged()
+    }
+
+    // written writes a file whole, false when it couldn't be (the storage full): tried again later.
+    private fun written(file: File, bytes: ByteArray): Boolean = try {
+        writeAtomically(file, bytes)
+        true
+    } catch (_: IOException) {
+        false
     }
 
     private fun writeAtomically(file: File, bytes: ByteArray) {

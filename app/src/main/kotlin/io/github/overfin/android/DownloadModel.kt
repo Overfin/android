@@ -718,6 +718,23 @@ data class BridgeCall(val id: String, val method: String, val args: JSONObject) 
 }
 
 /**
+ * Lane runs tasks one after the other on a thread of its own, as a single-thread executor does, but what a task
+ * throws ends that task only: on Android an exception no one catches, on any thread, ends the app (the device's
+ * storage full while a state or a subtitle is written, a file deleted while it's read).
+ */
+class Lane(name: String) : java.util.concurrent.Executor {
+    private val inner = java.util.concurrent.Executors.newSingleThreadExecutor { Thread(it, name).apply { isDaemon = true } }
+
+    override fun execute(task: Runnable) = inner.execute {
+        try {
+            task.run()
+        } catch (_: Exception) {
+            // Nothing logged: a task's state may hold a ticket or an address. What it was doing is tried again later.
+        }
+    }
+}
+
+/**
  * Json reads JSON from the page or a server only when it's plain JSON nested at most so deep: Android's org.json
  * reads nesting by recursion, with no bound, so 64 KiB of brackets would end the app with a stack overflow. Plain:
  * strings in double quotes, each one where a value or a name starts; nothing of org.json's leniency (comments,
