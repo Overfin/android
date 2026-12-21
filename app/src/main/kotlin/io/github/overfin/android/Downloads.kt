@@ -299,7 +299,7 @@ object Downloads {
         val c = byId(id) ?: return@execute
         val h = c.holder(profileId) ?: return@execute
         var next = if (h.reports.isEmpty()) c.copy(holders = c.holders - h) else c.withHolder(h.copy(state = Holder.REMOVED))
-        if (next.visibleHolders.isEmpty()) next = dropMedia(next)
+        if (!Holders.kept(next)) next = dropMedia(next)
         put(next)
         pump()
     }
@@ -410,8 +410,7 @@ object Downloads {
         val api = ServerApi(c.origin)
         // The play is for a profile holding the copy (profileId), whatever profile the session is on: the one
         // whose play it was, else the first.
-        val profile = c.live?.profileId?.takeIf { p -> c.holder(p)?.visible == true }
-            ?: c.visibleHolders.firstOrNull { it.state == Holder.HOLDING }?.profileId
+        val profile = Holders.downloader(c)
         if (profile == null) {
             put(dropMedia(c))
             return
@@ -453,7 +452,7 @@ object Downloads {
         c = c.copy(
             key = key, facts = answer.facts, live = Live(answer.id, answer.ticket, profile, nowS, got), state = StoredCopy.DOWNLOADING,
             reason = null, peer = false, tries = 0, retryAt = 0, expectedBytes = need,
-        ).withHolder(holder.copy(playbackId = answer.id, playAt = nowS))
+        ).withHolder(holder.copy(state = Holder.HOLDING, playbackId = answer.id, playAt = nowS, reason = null, peer = false, retryAt = 0))
         if (answer.title != null) c = c.copy(title = TitleInfo.of(answer.title, c.title.durationMs).let { if (it.name.isEmpty()) c.title else it })
         if (!c.subtitlesDone && c.subtitles.isEmpty()) c = c.copy(subtitles = chosenSubtitles(c, answer))
         put(c)

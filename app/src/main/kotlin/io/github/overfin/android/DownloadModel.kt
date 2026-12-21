@@ -519,6 +519,24 @@ object Failures {
     }
 }
 
+/** Holders says who a copy's download is for, and whether its media stays on the device. */
+object Holders {
+    private fun wants(h: Holder?) = h != null && (h.state == Holder.HOLDING || h.state == Holder.WAITING)
+
+    /**
+     * downloader is the profile a copy's play is for: the one whose play it was, else the first holding it, else
+     * the first waiting for it (another profile's copy, which that profile deleted before it came: its own play
+     * is then the download's, and it holds the copy). null: nobody wants it any more.
+     */
+    fun downloader(c: StoredCopy): String? =
+        c.live?.profileId?.takeIf { wants(c.holder(it)) }
+            ?: c.holders.firstOrNull { it.state == Holder.HOLDING }?.profileId
+            ?: c.holders.firstOrNull { it.state == Holder.WAITING }?.profileId
+
+    /** kept says whether a copy's media stays: a profile holds it, or waits for it. One refused it can't play it. */
+    fun kept(c: StoredCopy): Boolean = c.holders.any { wants(it) }
+}
+
 /** Queue says what the downloads do next: one copy at a time, the one under way, else the oldest waiting. */
 object Queue {
     /**

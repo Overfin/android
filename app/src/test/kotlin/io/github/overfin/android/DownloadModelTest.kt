@@ -503,6 +503,26 @@ class QueueTest {
     }
 
     @Test
+    fun aCopyDeletedBeforeItCameIsTheWaitingProfilesOwn() {
+        // Anna asked first, Ben the same copy after (waiting for it); Anna deleted hers before its play was made.
+        // The download goes on for Ben: his play is the download's. It was dropped, Ben's left waiting for ever.
+        val ben = Holder("p2", Holder.WAITING)
+        val left = copy("a", StoredCopy.QUEUED, 1, holders = listOf(ben))
+        assertEquals("p2", Holders.downloader(left))
+        assertTrue(Holders.kept(left))
+        // The one whose play it was, while it still wants it; else the first holding it.
+        val both = copy("b", StoredCopy.DOWNLOADING, 1, holders = listOf(Holder("p1", Holder.HOLDING), Holder("p3", Holder.HOLDING), ben))
+            .copy(live = Live("play_1", "T", "p3", 1))
+        assertEquals("p3", Holders.downloader(both))
+        assertEquals("p1", Holders.downloader(both.copy(holders = both.holders.filter { it.profileId != "p3" })))
+        // Only a profile refused it (it can't play it), or one that deleted it with reports still to send: the
+        // media goes, and nobody's play is made.
+        val refused = copy("c", StoredCopy.COMPLETE, 1, holders = listOf(Holder("p2", Holder.REFUSED, reason = Refusal.QUALITY), Holder("p1", Holder.REMOVED, reports = listOf(Report(true, 1, 2)))))
+        assertFalse(Holders.kept(refused))
+        assertNull(Holders.downloader(refused))
+    }
+
+    @Test
     fun aPieceNotReadyIsAskedAgainInPlace() {
         // The server's Retry-After, else a few seconds; within a minute either way.
         assertEquals(5_000L, Queue.segmentWait(503, "5", 0))
