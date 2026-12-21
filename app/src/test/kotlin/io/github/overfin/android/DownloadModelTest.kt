@@ -393,6 +393,16 @@ class DownloadModelTest {
     }
 
     @Test
+    fun anAnswerGoesOnlyToThePageOfTheServerAsked() {
+        // A download asked of one server answers once its title's page is read: the app may have opened another
+        // server meanwhile, whose page would have heard what the first one's asked (a subtitle, a copy's tracks).
+        val other = "https://other.example.org"
+        assertTrue(BridgeCall.answerable("https://media.example.org/titles/x", origin, origin))
+        assertFalse(BridgeCall.answerable("$other/", other, origin))
+        assertFalse(BridgeCall.answerable("https://login.example.com/", origin, origin))
+    }
+
+    @Test
     fun bridgeCallsAreReadStrictly() {
         val call = BridgeCall.parse("""{"id":"r1","method":"held","args":{"profileId":"prof_1","titleIds":["t1"]}}""")!!
         assertEquals("held", call.method)

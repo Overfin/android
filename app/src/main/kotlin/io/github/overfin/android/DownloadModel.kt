@@ -763,7 +763,8 @@ object PgsSets {
 }
 
 /** Bridge reads the site's calls to the app's downloads (docs/downloads-bridge.md). */
-data class BridgeCall(val id: String, val method: String, val args: JSONObject) {
+// origin: the server whose page made the call, once the app has it.
+data class BridgeCall(val id: String, val method: String, val args: JSONObject, val origin: String = "") {
     val profileId: String? get() = args.optString("profileId").takeIf { Ids.opaque(it) }
 
     companion object {
@@ -784,6 +785,9 @@ data class BridgeCall(val id: String, val method: String, val args: JSONObject) 
          * another site the view went to (an outside sign-in), nor a page of no address.
          */
         fun allowed(pageUrl: String?, origin: String): Boolean = pageUrl != null && Server.sameOrigin(pageUrl, origin)
+
+        /** answerable says whether a call's answer may go to the page: one of the server it was asked of, still. */
+        fun answerable(pageUrl: String?, origin: String, asked: String): Boolean = asked == origin && allowed(pageUrl, origin)
 
         /** script is what has the page hear a message: JSON, with what old engines take as a line's end escaped. */
         fun script(message: JSONObject): String =
