@@ -100,6 +100,16 @@ class DownloadModelTest {
         assertNull(Store.parse("overfin-store://$key/a/b"))
         assertNull(Store.parse("overfin-store://$key/.."))
         assertNull(Store.parse("overfin-store://NOTAKEY/file"))
+        // Whatever a page or a playlist could make of it: encoded, a backslash, a query, another key's form.
+        assertNull(Store.parse("overfin-store://$key/%2e%2e"))
+        assertNull(Store.parse("overfin-store://$key/..%2fstate.json"))
+        assertNull(Store.parse("overfin-store://$key/a\\b"))
+        assertNull(Store.parse("overfin-store://$key/file?x=1"))
+        assertNull(Store.parse("overfin-store://$key/"))
+        assertNull(Store.parse("overfin-store://${key.uppercase()}/file"))
+        assertNull(Store.parse("overfin-store://$key"))
+        assertNull(Store.parse("OVERFIN-STORE://$key/file"))
+        assertNull(Store.parse("overfin-store://$key/" + "a".repeat(65)))
         assertEquals("$origin/api/v1/stream/T0k3n/file", Store.streamUrl(origin, "T0k3n", "file"))
     }
 
