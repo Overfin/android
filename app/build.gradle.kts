@@ -56,5 +56,5 @@ dependencies {
     // module, built here by tools/build-ffmpeg.sh.
     implementation(files("libs/media3-decoder-ffmpeg-1.11.1.aar"))
     testImplementation("junit:junit:4.13.2")
-    testImplementation("org.json:json:20260814")
+    testImplementation("org.json:json:20261213")
 }
