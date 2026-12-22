@@ -541,10 +541,17 @@ object Failures {
     }
 }
 
-/** Pauses says what a copy paused keeps (by hand, or for want of space): a file its ticket, a conversion nothing. */
+/**
+ * Pauses says what a copy paused keeps: paused by hand, nothing (its ticket counted among the account's downloads
+ * at once, on every device; decided 2026-12-22); for want of space, a file its ticket, a conversion nothing (its
+ * transcode freed). Resuming one with no ticket makes a new play, on the pieces already stored.
+ */
 object Pauses {
-    /** paused is c paused for why; a conversion's playback is to be stopped first (its transcode freed). */
-    fun paused(c: StoredCopy, why: String): StoredCopy = c.copy(pause = why, live = if (c.ask.converted) null else c.live)
+    /** stops says whether pausing c for why stops its playback on the server first. */
+    fun stops(c: StoredCopy, why: String): Boolean = why == StoredCopy.USER || c.ask.converted
+
+    /** paused is c paused for why, its playback forgotten when the pause stops it. */
+    fun paused(c: StoredCopy, why: String): StoredCopy = c.copy(pause = why, live = if (stops(c, why)) null else c.live)
 }
 
 /** Holders says who a copy's download is for, and whether its media stays on the device. */

@@ -313,7 +313,7 @@ object Downloads {
         val c = byId(id) ?: return@execute
         if (c.complete) return@execute
         hold(c)
-        if (c.ask.converted) stopLive(c)
+        if (Pauses.stops(c, StoredCopy.USER)) stopLive(c)
         update(id) { Pauses.paused(it, StoredCopy.USER) }
     }
 
@@ -681,7 +681,7 @@ object Downloads {
         if (noSpace(error)) {
             // Paused as by hand: a conversion's transcode isn't held on the server while it waits for space.
             hold(c)
-            if (c.ask.converted) stopLive(c)
+            if (Pauses.stops(c, StoredCopy.SPACE)) stopLive(c)
             put(Pauses.paused(c, StoredCopy.SPACE))
             spaceNotice()
             return

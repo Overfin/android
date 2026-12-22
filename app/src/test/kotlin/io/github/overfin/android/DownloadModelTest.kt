@@ -614,6 +614,11 @@ class QueueTest {
         assertNull(Pauses.paused(converting, StoredCopy.USER).live)
         val file = copy("b", StoredCopy.DOWNLOADING, 1).copy(live = live)
         assertEquals(live, Pauses.paused(file, StoredCopy.SPACE).live)
+        // By hand, a file's ticket goes too (decided 2026-12-22): it counted among the account's downloads at once.
+        assertNull(Pauses.paused(file, StoredCopy.USER).live)
+        assertTrue(Pauses.stops(file, StoredCopy.USER))
+        assertFalse(Pauses.stops(file, StoredCopy.SPACE))
+        assertTrue(Pauses.stops(converting, StoredCopy.SPACE))
     }
 
     @Test
