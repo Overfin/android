@@ -654,7 +654,9 @@ object Holders {
  *   under way, else the first; the others' profiles are that one's, as merged. Else the one Media3 didn't mark
  *   complete stayed under way for ever, the queue held up behind it;
  *   Another title's twin (one file in two titles) stays its title's, to be downloaded again under a key of its own;
- * - a profile waiting for a copy dropped (its first profile deleted it before it came): it waits no more.
+ * - a profile waiting for a copy dropped (its first profile deleted it before it came): it waits no more;
+ * - a copy 0.10.2 marked gone while a profile still holds it (made otherwise by the server, then paused for want of
+ *   space: resumed, it was never tried again): queued, to be downloaded over again.
  */
 fun Holders.repaired(copies: List<StoredCopy>): Pair<List<StoredCopy>, List<StoredCopy>> {
     val dropped = ArrayList<StoredCopy>()
@@ -681,6 +683,7 @@ fun Holders.repaired(copies: List<StoredCopy>): Pair<List<StoredCopy>, List<Stor
         dropped += twins.filter { it.id in gone }
         list = list.filter { it.id !in gone }.map { if (it.id == keeper.id) kept else it }
     }
+    list = list.map { c -> if (c.state == StoredCopy.GONE && c.holders.any { it.state == Holder.HOLDING }) c.copy(state = StoredCopy.QUEUED) else c }
     list = list.mapNotNull { c ->
         if (c.state != StoredCopy.GONE || c.holders.none { it.state == Holder.WAITING }) return@mapNotNull c
         val left = c.holders.mapNotNull { h ->
