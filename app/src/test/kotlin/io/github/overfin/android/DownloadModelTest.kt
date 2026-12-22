@@ -898,6 +898,21 @@ class QueueTest {
         assertEquals(Holder.REMOVED, Holders.repaired(listOf(reporting)).first.single().holder("p2")?.state)
     }
 
+    @Test
+    fun a0102CopyGoneWhileHeldIsQueuedAgain() {
+        // 0.10.2 marked gone a copy the server made otherwise, then paused it for want of space: resumed, the queue
+        // never took it again.
+        val stuck = copy("a", StoredCopy.GONE, 1, pause = StoredCopy.SPACE)
+        val read = Holders.repaired(listOf(stuck)).first.single()
+        assertEquals(StoredCopy.QUEUED, read.state)
+        assertEquals(Holder.HOLDING, read.holder("p1")?.state)
+        assertNull(Queue.current(listOf(read), 10))
+        assertEquals("a", Queue.current(listOf(read.copy(pause = null)), 10)?.id)
+        // One gone for its reports only (its profile deleted it) stays gone.
+        val reporting = copy("b", StoredCopy.GONE, 1, holders = listOf(Holder("p1", Holder.REMOVED, reports = listOf(Report(true, 1, 2)))))
+        assertEquals(StoredCopy.GONE, Holders.repaired(listOf(reporting)).first.single().state)
+    }
+
     // ---- A copy whose id changed on its server (a paired server paired again, a file read again) ----
 
     @Test

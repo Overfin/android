@@ -315,6 +315,8 @@ object Downloads {
         hold(c)
         if (Pauses.stops(c, StoredCopy.USER)) stopLive(c)
         update(id) { Pauses.paused(it, StoredCopy.USER) }
+        // The next one goes on now, not at the queue's next look.
+        pump()
     }
 
     /** resume lets a paused one (by hand, or for want of space) go on. */
@@ -473,8 +475,9 @@ object Downloads {
             return
         }
         if (c.key != null && c.key != key) {
-            // The server made something else than the pieces kept (the copy changed, another cap): over again.
-            c = dropMedia(c).copy(subtitles = emptyList(), subtitlesDone = false, bytes = 0)
+            // The server made something else than the pieces kept (the copy changed, another cap): over again,
+            // queued as a new one (not gone: paused for want of space below, it's resumed and goes on).
+            c = dropMedia(c).copy(state = StoredCopy.QUEUED, subtitles = emptyList(), subtitlesDone = false, bytes = 0)
         }
         // The space it needs, now its cap is known; what it has already counts.
         val need = Space.need(c.ask, c.copy.optLong("size"), c.title.durationMs, answer.facts.maxBitrateKbps)
@@ -684,6 +687,8 @@ object Downloads {
             if (Pauses.stops(c, StoredCopy.SPACE)) stopLive(c)
             put(Pauses.paused(c, StoredCopy.SPACE))
             spaceNotice()
+            // The next one is tried now (it may fit), not at the queue's next look.
+            pump()
             return
         }
         val http = httpError(error)
