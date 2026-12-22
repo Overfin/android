@@ -21,8 +21,8 @@ android {
         applicationId = "org.overfin.android"
         minSdk = 24
         targetSdk = 37
-        versionCode = 15
-        versionName = "0.10.1"
+        versionCode = 16
+        versionName = "0.10.2"
         // ARM phones only: FFmpeg's decoders are built for these two.
         ndk { abiFilters += listOf("arm64-v8a", "armeabi-v7a") }
     }
