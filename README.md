@@ -34,7 +34,10 @@ app's downloads is in [docs/downloads-bridge.md](docs/downloads-bridge.md).
 It can hold several servers, each with its own account: nothing has to be set
 up between them. The app's icon opens its list of servers, to add, open or
 remove one. Removing a server erases its sign-in, site data and downloads
-from the device.
+from the device. A server is known by its address: one that moves to a new
+address is added again, as a new server. Downloads made at the old address
+stay under the old entry and still play offline from it, but what's watched
+in them no longer reaches the server, and removing that entry deletes them.
 A home screen icon opens its own server. A server with its own branding offers
 one, with its name and logo, when it's added, and any server can get one from
 the list. Android asks before adding it.
