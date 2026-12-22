@@ -30,21 +30,26 @@ class DownloadsBridge(private val activity: Activity, private val web: WebView, 
 
     private fun ours(): Boolean = !activity.isDestroyed && BridgeCall.allowed(web.url, origin())
 
+    // An answer goes to the page only while it's still of the server asked: the app may have opened another
+    // server meanwhile (a download's answer comes once the title's page is read).
+    private fun ours(asked: String): Boolean = !activity.isDestroyed && BridgeCall.answerable(web.url, origin(), asked)
+
     /** changed tells the page that downloads changed (state, progress): it asks again what it shows. */
     fun changed() {
         if (ours()) web.evaluateJavascript(BridgeCall.script(JSONObject().put("event", "changed")), null)
     }
 
     private fun reply(call: BridgeCall, result: JSONObject) {
-        main.post { if (ours()) web.evaluateJavascript(BridgeCall.script(JSONObject().put("id", call.id).put("result", result)), null) }
+        main.post { if (ours(call.origin)) web.evaluateJavascript(BridgeCall.script(JSONObject().put("id", call.id).put("result", result)), null) }
     }
 
     private fun fail(call: BridgeCall, error: String, more: JSONObject = JSONObject()) {
-        main.post { if (ours()) web.evaluateJavascript(BridgeCall.script(more.put("id", call.id).put("error", error)), null) }
+        main.post { if (ours(call.origin)) web.evaluateJavascript(BridgeCall.script(more.put("id", call.id).put("error", error)), null) }
     }
 
-    private fun handle(call: BridgeCall) {
+    private fun handle(asked: BridgeCall) {
         val server = origin()
+        val call = asked.copy(origin = server)
         val profile = call.profileId
         if (call.method == "info") {
             reply(call, JSONObject().put("version", VERSION).put("wifiOnly", !Downloads.mobileData).put("freeBytes", Downloads.free()))

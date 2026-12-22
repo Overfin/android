@@ -154,9 +154,8 @@ class OfflinePlayerActivity : Activity() {
             }
         Downloads.watching(true)
         counted = true
-        // The subtitles asked for when downloading, else the forced ones.
-        val first = c.subtitles.firstOrNull { it.id in c.subtitlesAsked && !it.forced } ?: c.subtitles.firstOrNull { it.forced }
-        chooseSubtitles(first?.id)
+        // The subtitles this profile asked for when downloading, else the forced ones.
+        chooseSubtitles(Subtitles.shownFirst(c, profile))
         main.post(tick)
         hideSoon()
     }

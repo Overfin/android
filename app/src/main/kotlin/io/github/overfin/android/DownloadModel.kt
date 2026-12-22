@@ -22,6 +22,9 @@ data class Ask(
 ) {
     val converted: Boolean get() = delivery == TRANSCODE
 
+    /** sameExceptVersion says whether o asks the same as this but for the copy's id (its server gave it a new one). */
+    fun sameExceptVersion(o: Ask): Boolean = copy(versionId = o.versionId) == o
+
     /** playBody is the play request for a profile: MSFP's, with Overfin's titleId and the profile it's for. */
     fun playBody(profileId: String): JSONObject {
         val body = JSONObject()
@@ -109,7 +112,7 @@ data class PlayAnswer(
     companion object {
         /** parse reads an answer to ask; null when it breaks one of MSFP's musts (the caller then stops it and gives up). */
         fun parse(text: String, ask: Ask): PlayAnswer? = try {
-            val o = JSONObject(text)
+            val o = Json.obj(text) ?: throw JSONException("not plain JSON")
             val id = o.getString("id")
             val ticket = o.getString("ticket")
             val protocol = o.getString("protocol")
@@ -176,6 +179,9 @@ data class Holder(
     val reports: List<Report> = emptyList(),
     // Where its last viewing here was, to start from.
     val positionMs: Long = 0,
+    // The subtitle tracks this profile asked for (forced ones added): shown first in its player; null in a state
+    // kept from before, where the copy's are.
+    val subtitles: List<String>? = null,
 ) {
     /** visible says whether the profile sees the copy: not when it deleted it (kept until its reports are sent). */
     val visible: Boolean get() = state != REMOVED
@@ -184,6 +190,7 @@ data class Holder(
         .putOpt("playbackId", playbackId).put("playAt", playAt).putOpt("reason", reason).put("peer", peer)
         .put("retryAt", retryAt).put("positionMs", positionMs)
         .put("reports", JSONArray().apply { reports.forEach { put(it.toJson()) } })
+        .putOpt("subtitles", subtitles?.let { JSONArray(it) })
 
     companion object {
         /** HOLDING: the profile has the copy (or will, once it's downloaded). */
@@ -203,6 +210,7 @@ data class Holder(
             o.optStringOrNull("reason"), o.optBoolean("peer"), o.optLong("retryAt"),
             o.optJSONArray("reports")?.let { a -> (0 until a.length()).map { Report.fromJson(a.getJSONObject(it)) } } ?: emptyList(),
             o.optLong("positionMs"),
+            o.optJSONArray("subtitles")?.let { a -> (0 until a.length()).map { a.getString(it) }.filter { Ids.subtitle(it) } },
         )
     }
 }
@@ -328,6 +336,9 @@ data class StoredCopy(
         const val COMPLETE = "complete"
         const val REFUSED = "refused"
 
+        // GONE: its media deleted, kept for its profiles' reports still to send.
+        const val GONE = "gone"
+
         const val USER = "user"
         const val SPACE = "space"
 
@@ -394,11 +405,22 @@ object Store {
      * hours, a restart or a pause gives new addresses for the same pieces, never a new key; an answer whose facts
      * differ does.
      */
-    fun key(origin: String, facts: Facts, ask: Ask): String {
-        val text = listOf(origin, facts.etag, facts.method, facts.protocol, facts.audioTrack ?: "", effectiveCap(ask, facts)?.toString() ?: "", ask.maxHeight?.toString() ?: "")
+    fun key(origin: String, facts: Facts, ask: Ask, titleId: String? = null): String {
+        val text = (listOf(origin, facts.etag, facts.method, facts.protocol, facts.audioTrack ?: "", effectiveCap(ask, facts)?.toString() ?: "", ask.maxHeight?.toString() ?: "") + listOfNotNull(titleId))
             .joinToString("\n")
         val hash = MessageDigest.getInstance("SHA-256").digest(text.toByteArray())
         return hash.take(16).joinToString("") { "%02x".format(it) }
+    }
+
+    /**
+     * keyOf is the key of copy c's pieces, made as facts say: key, unless another title's copy here has that key (one
+     * file in two titles, one etag): then one of this title's own, kept from then on. Else the two were one copy,
+     * the second title's profiles that copy's, and their title showed nothing. Copies of their own keep their key.
+     */
+    fun keyOf(c: StoredCopy, facts: Facts, copies: List<StoredCopy>): String {
+        val base = key(c.origin, facts, c.ask)
+        val own = key(c.origin, facts, c.ask, c.ask.titleId)
+        return if (c.key == own || copies.any { it.id != c.id && it.key == base && it.ask.titleId != c.ask.titleId }) own else base
     }
 
     fun uri(key: String, piece: String) = "$SCHEME://$key/$piece"
@@ -514,12 +536,218 @@ object Failures {
     /** problem reads a problem's type and detail from an answer's body; nulls when it's none. */
     fun problem(body: ByteArray?): Pair<String?, String?> {
         if (body == null || body.isEmpty() || body.size > 16_384) return null to null
-        return try {
-            val o = JSONObject(String(body, Charsets.UTF_8))
-            o.optStringOrNull("type") to o.optStringOrNull("detail")
-        } catch (_: JSONException) {
-            null to null
+        val o = Json.obj(String(body, Charsets.UTF_8)) ?: return null to null
+        return o.optStringOrNull("type") to o.optStringOrNull("detail")
+    }
+}
+
+/**
+ * Pauses says what a copy paused keeps: paused by hand, nothing (its ticket counted among the account's downloads
+ * at once, on every device; decided 2026-12-22); for want of space, a file its ticket, a conversion nothing (its
+ * transcode freed). Resuming one with no ticket makes a new play, on the pieces already stored.
+ */
+object Pauses {
+    /** stops says whether pausing c for why stops its playback on the server first. */
+    fun stops(c: StoredCopy, why: String): Boolean = why == StoredCopy.USER || c.ask.converted
+
+    /** paused is c paused for why, its playback forgotten when the pause stops it. */
+    fun paused(c: StoredCopy, why: String): StoredCopy = c.copy(pause = why, live = if (stops(c, why)) null else c.live)
+}
+
+/** Holders says who a copy's download is for, and whether its media stays on the device. */
+object Holders {
+    private fun wants(h: Holder?) = h != null && (h.state == Holder.HOLDING || h.state == Holder.WAITING)
+
+    /**
+     * downloader is the profile a copy's play is for: the one whose play it was, else the first holding it, else
+     * the first waiting for it (another profile's copy, which that profile deleted before it came: its own play
+     * is then the download's, and it holds the copy). null: nobody wants it any more.
+     */
+    fun downloader(c: StoredCopy): String? =
+        c.live?.profileId?.takeIf { wants(c.holder(it)) }
+            ?: c.holders.firstOrNull { it.state == Holder.HOLDING }?.profileId
+            ?: c.holders.firstOrNull { it.state == Holder.WAITING }?.profileId
+
+    /**
+     * settled is c without the profiles that deleted it and have nothing left to report: kept until then only.
+     * Reports dropped for good (the copy changed, the title refused) left such a profile in the state for ever.
+     */
+    fun settled(c: StoredCopy): StoredCopy =
+        if (c.holders.any { !it.visible && it.reports.isEmpty() }) c.copy(holders = c.holders.filter { it.visible || it.reports.isNotEmpty() }) else c
+
+    /** kept says whether a copy's media stays: a profile holds it, or waits for it. One refused it can't play it. */
+    fun kept(c: StoredCopy): Boolean = c.holders.any { wants(it) }
+
+    /**
+     * waitingFor is c once a profile asks for it that doesn't hold it (or deleted it, or was refused it): waiting
+     * for its own play. One that deleted it keeps its download playback while its reports wait: they go on it,
+     * not on a fresh one (a play more, a download of the day counted, a conversion started for nothing).
+     */
+    fun waitingFor(c: StoredCopy, profileId: String, subtitles: List<String>? = null): StoredCopy {
+        val h = c.holder(profileId)
+        val kept = h?.takeIf { it.state == Holder.REMOVED && it.reports.isNotEmpty() }
+        return c.withHolder(
+            Holder(profileId, Holder.WAITING, kept?.playbackId, kept?.playAt ?: 0, reports = h?.reports ?: emptyList(), positionMs = h?.positionMs ?: 0,
+                subtitles = subtitles ?: h?.subtitles),
+        )
+    }
+
+    /**
+     * askedAgain is a copy refused (or given up) that a profile asks for again: queued once more, the pieces it
+     * has kept, the profile holding it. A second copy beside it would be keyed the same (Store.key): both one
+     * download for Media3, the second never told it's complete, and holding the queue up for ever.
+     */
+    /**
+     * isCopy says whether c is the copy a profile asks for (ask, the copy's etag now): asked the same, or the same
+     * but under a new id of the copy (its server paired again, its file read again) with the same etag. Asked under
+     * its old id it would only be refused, and a copy beside it keyed the same.
+     */
+    fun isCopy(c: StoredCopy, ask: Ask, etag: String): Boolean =
+        (c.ask == ask && (c.facts == null || c.facts.etag == etag)) || (c.facts != null && c.facts.etag == etag && c.ask.sameExceptVersion(ask))
+
+    /**
+     * heldAlready is c once a profile that holds it (or waits for it) asks for it again: asked as now (the copy's id
+     * may be new: its server paired again), so its next plays, its 30-day renewal among them, go under the id the
+     * server knows. null when the profile doesn't have it already (it deleted it, or was refused it).
+     */
+    fun heldAlready(c: StoredCopy, profileId: String, ask: Ask): StoredCopy? {
+        val h = c.holder(profileId) ?: return null
+        if (!h.visible || h.state == Holder.REFUSED) return null
+        return if (c.ask == ask) c else c.copy(ask = ask)
+    }
+
+    fun askedAgain(c: StoredCopy, profileId: String, subtitles: List<String>? = null): StoredCopy {
+        val h = c.holder(profileId)
+        val again = c.copy(state = StoredCopy.QUEUED, live = null, reason = null, peer = false, pause = null, retryAt = 0, tries = 0, failures = 0)
+            .withHolder(
+                Holder(profileId, Holder.HOLDING, h?.playbackId, h?.playAt ?: 0, reports = h?.reports ?: emptyList(), positionMs = h?.positionMs ?: 0,
+                    subtitles = subtitles ?: h?.subtitles),
+            )
+        // Tracks it asks for that the copy hasn't got: fetched under the copy's next play (Subtitles.chosen), which
+        // holds the profile's; done, its subtitles would be passed by, the copy coming without them.
+        return if (Subtitles.missing(again, profileId).isNotEmpty()) again.copy(subtitlesDone = false) else again
+    }
+
+    /**
+     * merged is a copy whose play's answer turned out keyed as another one (into): what the device would get is
+     * that one, which the profiles of from wait for, as for any copy the device has (its refusal asked again).
+     */
+    fun merged(into: StoredCopy, from: StoredCopy): StoredCopy {
+        var c = if (into.state == StoredCopy.REFUSED) into.copy(state = StoredCopy.QUEUED, reason = null, peer = false, retryAt = 0, tries = 0, failures = 0) else into
+        // The same title's: asked as the server just answered (its copy's id may be new), not as before.
+        if (into.ask.titleId == from.ask.titleId) c = c.copy(ask = from.ask)
+        for (h in from.holders.filter { wants(it) }) {
+            if (wants(c.holder(h.profileId))) continue
+            // Its own subtitles stay its own: those the copy lacks are fetched under its play (Subtitles.missing).
+            val asked = h.subtitles ?: from.subtitlesAsked
+            c = waitingFor(Subtitles.asking(c, asked), h.profileId, asked)
+            c = c.holder(h.profileId)!!.let { w -> c.withHolder(w.copy(reports = w.reports + h.reports)) }
         }
+        return c
+    }
+}
+
+/**
+ * repaired is a state as version 0.10.1 may have kept it, made right (the rest as it is), with the copies it
+ * dropped (their playbacks to stop, their files to delete):
+ * - two copies keyed the same (a refused one asked again was a second copy): one, the complete one, else the one
+ *   under way, else the first; the others' profiles are that one's, as merged. Else the one Media3 didn't mark
+ *   complete stayed under way for ever, the queue held up behind it;
+ *   Another title's twin (one file in two titles) stays its title's, to be downloaded again under a key of its own;
+ * - a profile waiting for a copy dropped (its first profile deleted it before it came): it waits no more.
+ */
+fun Holders.repaired(copies: List<StoredCopy>): Pair<List<StoredCopy>, List<StoredCopy>> {
+    val dropped = ArrayList<StoredCopy>()
+    var list = copies
+    for ((key, twins) in copies.filter { it.key != null }.groupBy { it.key }) {
+        if (key == null || twins.size < 2) continue
+        val keeper = twins.firstOrNull { it.complete } ?: twins.firstOrNull { it.live != null } ?: twins.first()
+        var kept = keeper
+        for (t in twins) {
+            if (t.id == keeper.id) continue
+            if (t.ask.titleId != keeper.ask.titleId) {
+                // Another title's (one file in two titles): its own, downloaded again under a key of its own
+                // (Store.keyOf); its playback stopped, its files deleted.
+                dropped += t
+                val again = t.copy(key = null, facts = null, live = null, subtitles = emptyList(), subtitlesDone = false, bytes = 0, tries = 0, retryAt = 0, failures = 0)
+                list = list.map { if (it.id == t.id) (if (t.state == StoredCopy.REFUSED) again else again.copy(state = StoredCopy.QUEUED)) else it }
+                continue
+            }
+            // Merged as it is: one refused stays so (asked again, it's tried again), its new profiles holding it.
+            val m = merged(kept, t).copy(ask = kept.ask, state = kept.state, reason = kept.reason, peer = kept.peer, retryAt = kept.retryAt, tries = kept.tries, failures = kept.failures)
+            kept = if (kept.state == StoredCopy.REFUSED) m.copy(holders = m.holders.map { if (it.state == Holder.WAITING) it.copy(state = Holder.HOLDING) else it }) else m
+        }
+        val gone = twins.filter { it.id != keeper.id && it.ask.titleId == keeper.ask.titleId }.map { it.id }.toSet()
+        dropped += twins.filter { it.id in gone }
+        list = list.filter { it.id !in gone }.map { if (it.id == keeper.id) kept else it }
+    }
+    list = list.mapNotNull { c ->
+        if (c.state != StoredCopy.GONE || c.holders.none { it.state == Holder.WAITING }) return@mapNotNull c
+        val left = c.holders.mapNotNull { h ->
+            when {
+                h.state != Holder.WAITING -> h
+                h.reports.isEmpty() -> null
+                else -> h.copy(state = Holder.REMOVED)
+            }
+        }
+        if (left.isEmpty()) null else c.copy(holders = left)
+    }
+    return list to dropped
+}
+
+/**
+ * Subtitles says which of a shared copy's subtitle tracks are whose: each profile asks for its own in the dialog, the
+ * copy holds them all. Another profile's choice is neither shown first to it nor taken as its own.
+ */
+object Subtitles {
+    /**
+     * asking is c with tracks a profile asked for among those it's to fetch (those it has stay). Profiles kept from
+     * before had the copy's: those stay theirs, not the newcomer's too.
+     */
+    fun asking(c: StoredCopy, subtitles: List<String>): StoredCopy =
+        c.copy(subtitlesAsked = (c.subtitlesAsked + subtitles).distinct(), holders = c.holders.map { if (it.subtitles == null) it.copy(subtitles = c.subtitlesAsked) else it })
+
+    /** shownFirst is the track the player shows a profile at first: one it asked for, else a forced one, else none. */
+    fun shownFirst(c: StoredCopy, profileId: String): String? {
+        val asked = c.holder(profileId)?.subtitles ?: c.subtitlesAsked
+        return (c.subtitles.firstOrNull { it.id in asked && !it.forced } ?: c.subtitles.firstOrNull { it.forced })?.id
+    }
+
+    /**
+     * chosen are the subtitle tracks to fetch under a copy's play: those it has, as they are, then those asked for
+     * (subtitlesAsked) that the play's answer serves (served: id to form). tracks: the copy's, as its page lists them.
+     */
+    fun chosen(c: StoredCopy, served: Map<String, String>, tracks: JSONArray?): List<SubTrack> {
+        val listed = tracks?.let { a -> (0 until a.length()).mapNotNull { a.optJSONObject(it) } } ?: emptyList()
+        val parts = Stretches.count(c.title.durationMs)
+        return c.subtitles + c.subtitlesAsked.filter { id -> c.subtitles.none { it.id == id } }.mapNotNull { id ->
+            val form = served[id] ?: return@mapNotNull null
+            SubTrack(id, form, listed.firstOrNull { it.optString("id") == id } ?: JSONObject().put("id", id), if (form == "picture") parts else 1)
+        }
+    }
+
+    /** missing are the tracks a profile asked for that the copy hasn't got: fetched under its own play's ticket. */
+    fun missing(c: StoredCopy, profileId: String): List<String> =
+        c.holder(profileId)?.subtitles.orEmpty().filter { id -> c.subtitles.none { it.id == id } }
+}
+
+/** SubtitleAnswer reads the server's answer to a subtitle track or a stretch of pictures, fetched under a ticket. */
+object SubtitleAnswer {
+    const val STORED = "stored"
+
+    // The track (or that stretch) isn't served: left out (a stretch with nothing in it).
+    const val NOT_SERVED = "not-served"
+
+    // The ticket is over (the server restarted, an operator's stop, the session on its profile picker): not a
+    // track missing, which every track and stretch after it would have been taken for.
+    const val ENDED = "ended"
+    const val LATER = "later"
+
+    fun of(status: Int, type: String?): String = when {
+        status == 200 -> STORED
+        status == 404 && type == "ticket-refused" || status == 403 && type == "profile-required" -> ENDED
+        status == 404 -> NOT_SERVED
+        else -> LATER
     }
 }
 
@@ -535,6 +763,34 @@ object Queue {
         return due.firstOrNull { it.state == StoredCopy.DOWNLOADING && it.reason == null }
             ?: due.firstOrNull { it.state == StoredCopy.DOWNLOADING }
             ?: due.filter { it.state == StoredCopy.QUEUED }.minByOrNull { it.addedAt }
+    }
+
+    /**
+     * profileOn is the copies once the site of origin is on profileId: what waits for that profile (refused while
+     * it wasn't on: its PIN, kids mode) is due now, not at its next try, up to 15 minutes later, by which time
+     * the profile may well be off again.
+     */
+    fun profileOn(copies: List<StoredCopy>, origin: String, profileId: String): List<StoredCopy> = copies.map { c ->
+        if (c.origin != origin) return@map c
+        var next = c
+        if ((c.state == StoredCopy.QUEUED || c.state == StoredCopy.DOWNLOADING) && c.reason != null && c.retryAt > 0 && Holders.downloader(c) == profileId) {
+            next = next.copy(retryAt = 0)
+        }
+        next.holder(profileId)?.takeIf { it.state == Holder.WAITING && it.retryAt > 0 }?.let { next = next.withHolder(it.copy(retryAt = 0)) }
+        next
+    }
+
+    /**
+     * movesOn says whether the queue goes on to the next copy once it has tried one (after, as it is then; null
+     * when it went): not when it's downloading (one at a time), nor once complete (its end looked at the queue
+     * already); yes when it waits (refused for now, paused) or won't come. Else a copy refused at each of its tries
+     * held the next ones up: the queue is next looked at when its time comes, and it goes first again.
+     */
+    fun movesOn(after: StoredCopy?, now: Long): Boolean = when {
+        after == null -> true
+        after.complete -> false
+        after.pause != null || after.retryAt > now -> true
+        else -> after.state != StoredCopy.QUEUED && after.state != StoredCopy.DOWNLOADING
     }
 
     /**
@@ -558,7 +814,7 @@ object Queue {
 
     /** reusing are the profiles to get a copy the device has now: their play is due, and the copy's facts known. */
     fun reusing(copies: List<StoredCopy>, now: Long): List<Pair<StoredCopy, Holder>> =
-        copies.filter { it.facts != null && it.key != null }.flatMap { c -> c.holders.filter { it.state == Holder.WAITING && it.retryAt <= now }.map { c to it } }
+        copies.filter { it.facts != null && it.key != null && it.state != StoredCopy.REFUSED }.flatMap { c -> c.holders.filter { it.state == Holder.WAITING && it.retryAt <= now }.map { c to it } }
 
     /** nextTry is when something waiting is to be tried again (milliseconds), null for nothing. */
     fun nextTry(copies: List<StoredCopy>, now: Long): Long? =
@@ -611,6 +867,18 @@ object Reports {
 
 /** Space reckons what a download takes on the device. */
 object Space {
+    /** reserving are the downloads a new one's ask leaves room for: those waiting or under way. */
+    fun reserving(copies: List<StoredCopy>): List<StoredCopy> =
+        copies.filter { it.state == StoredCopy.QUEUED || it.state == StoredCopy.DOWNLOADING }
+
+    /**
+     * ahead are those a download starting leaves room for: the others under way, which go on (one waiting for
+     * its next try). Not those queued after it, nor those paused: with them reckoned, two that each fit but not
+     * together were each paused for want of space, and a resume paused them again.
+     */
+    fun ahead(copies: List<StoredCopy>, starting: String): List<StoredCopy> =
+        copies.filter { it.id != starting && it.state == StoredCopy.DOWNLOADING && it.pause == null }
+
     // A conversion's audio comes on top of the video's cap: its most, for any channels.
     const val AUDIO_KBPS = 512
 
@@ -691,8 +959,25 @@ object PgsSets {
     }
 }
 
+/** NativeReport is what the app's player tells the page (window.__overfinNative) other than its own state. */
+object NativeReport {
+    // A video's MEDIA_ERR_SRC_NOT_SUPPORTED.
+    private const val NOT_SUPPORTED = 4
+
+    /**
+     * storeGone is what the page hears when it loads a stored copy's address the device no longer has (deleted
+     * after the site read it): an error, as for a copy that fails to play, so the site streams it instead. null for
+     * any other address, which isn't answered.
+     */
+    fun storeGone(url: String): JSONObject? {
+        if (Store.parse(url) == null) return null
+        return JSONObject().put("state", JSONObject().put("error", NOT_SUPPORTED).put("ready", 0)).put("events", JSONArray().put("error"))
+    }
+}
+
 /** Bridge reads the site's calls to the app's downloads (docs/downloads-bridge.md). */
-data class BridgeCall(val id: String, val method: String, val args: JSONObject) {
+// origin: the server whose page made the call, once the app has it.
+data class BridgeCall(val id: String, val method: String, val args: JSONObject, val origin: String = "") {
     val profileId: String? get() = args.optString("profileId").takeIf { Ids.opaque(it) }
 
     companion object {
@@ -701,15 +986,11 @@ data class BridgeCall(val id: String, val method: String, val args: JSONObject) 
         /** parse reads a call; null for one not of its form (then nothing answers). */
         fun parse(text: String): BridgeCall? {
             if (text.length > 64 * 1024) return null
-            return try {
-                val o = JSONObject(text)
-                val id = o.optString("id")
-                val method = o.optString("method")
-                if (!Ids.opaque(id) || method !in METHODS) return null
-                BridgeCall(id, method, o.optJSONObject("args") ?: JSONObject())
-            } catch (_: JSONException) {
-                null
-            }
+            val o = Json.obj(text) ?: return null
+            val id = o.optString("id")
+            val method = o.optString("method")
+            if (!Ids.opaque(id) || method !in METHODS) return null
+            return BridgeCall(id, method, o.optJSONObject("args") ?: JSONObject())
         }
 
         /**
@@ -718,10 +999,85 @@ data class BridgeCall(val id: String, val method: String, val args: JSONObject) 
          */
         fun allowed(pageUrl: String?, origin: String): Boolean = pageUrl != null && Server.sameOrigin(pageUrl, origin)
 
+        /** answerable says whether a call's answer may go to the page: one of the server it was asked of, still. */
+        fun answerable(pageUrl: String?, origin: String, asked: String): Boolean = asked == origin && allowed(pageUrl, origin)
+
         /** script is what has the page hear a message: JSON, with what old engines take as a line's end escaped. */
         fun script(message: JSONObject): String =
             "window.__overfinDownloads && window.__overfinDownloads(" +
                 message.toString().replace("\u2028", "\\u2028").replace("\u2029", "\\u2029") + ");"
+    }
+}
+
+/**
+ * Lane runs tasks one after the other on a thread of its own, as a single-thread executor does, but what a task
+ * throws ends that task only: on Android an exception no one catches, on any thread, ends the app (the device's
+ * storage full while a state or a subtitle is written, a file deleted while it's read).
+ */
+class Lane(name: String) : java.util.concurrent.Executor {
+    private val inner = java.util.concurrent.Executors.newSingleThreadExecutor { Thread(it, name).apply { isDaemon = true } }
+
+    override fun execute(task: Runnable) = inner.execute {
+        try {
+            task.run()
+        } catch (_: Exception) {
+            // Nothing logged: a task's state may hold a ticket or an address. What it was doing is tried again later.
+        }
+    }
+}
+
+/**
+ * Json reads JSON from the page or a server only when it's plain JSON nested at most so deep: Android's org.json
+ * reads nesting by recursion, with no bound, so 64 KiB of brackets would end the app with a stack overflow. Plain:
+ * strings in double quotes, each one where a value or a name starts; nothing of org.json's leniency (comments,
+ * single quotes, words without quotes, backslashes outside strings), which would hide where strings are.
+ */
+object Json {
+    /** MOST is how deep what comes from a page or a server may nest. */
+    const val MOST = 32
+
+    fun plain(text: String, most: Int = MOST): Boolean {
+        var depth = 0
+        var inString = false
+        var escaped = false
+        // The last character outside strings (not a space), for where a string may start.
+        var last = ' '
+        for (ch in text) {
+            if (inString) {
+                when {
+                    escaped -> escaped = false
+                    ch == '\\' -> escaped = true
+                    ch == '"' -> {
+                        inString = false
+                        last = '"'
+                    }
+                }
+                continue
+            }
+            when (ch) {
+                ' ', '\t', '\n', '\r' -> continue
+                '"' -> {
+                    if (last != ' ' && last != '{' && last != '[' && last != ',' && last != ':') return false
+                    inString = true
+                    continue
+                }
+                '[', '{' -> if (++depth > most) return false
+                ']', '}' -> depth--
+                '\'', '/', '#', '\\', ';', '=' -> return false
+            }
+            last = ch
+        }
+        return true
+    }
+
+    /** obj reads an object, null when it isn't one of plain JSON. */
+    fun obj(text: String, most: Int = MOST): JSONObject? {
+        if (!plain(text, most)) return null
+        return try {
+            JSONObject(text)
+        } catch (_: JSONException) {
+            null
+        }
     }
 }
 

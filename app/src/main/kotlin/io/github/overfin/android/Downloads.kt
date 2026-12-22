@@ -37,7 +37,6 @@ import java.io.IOException
 import java.io.InterruptedIOException
 import java.util.UUID
 import java.util.concurrent.CopyOnWriteArrayList
-import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 
 /**
@@ -74,10 +73,10 @@ object Downloads {
 
     private lateinit var app: Context
     private val main = Handler(Looper.getMainLooper())
-    private val worker: ExecutorService = Executors.newSingleThreadExecutor { Thread(it, "downloads").apply { isDaemon = true } }
+    private val worker = Lane("downloads")
 
     /** reader reads stored subtitles for the screens and the site, apart from the worker's network calls. */
-    val reader: ExecutorService = Executors.newSingleThreadExecutor { Thread(it, "downloads-read").apply { isDaemon = true } }
+    val reader = Lane("downloads-read")
 
     /** copies is what the device keeps, as last saved. */
     @Volatile
@@ -118,12 +117,21 @@ object Downloads {
             requirements = requirements()
             addListener(Media3Listener())
         }
-        copies = StoredCopy.decode(stateFile().takeIf { it.isFile }?.readText())
+        val (read, dropped) = Holders.repaired(StoredCopy.decode(stateFile().takeIf { it.isFile }?.readText()))
+        copies = read
         app.getSystemService(ConnectivityManager::class.java).registerDefaultNetworkCallback(object : ConnectivityManager.NetworkCallback() {
             override fun onAvailable(network: Network) = later(2_000)
             override fun onCapabilitiesChanged(network: Network, caps: NetworkCapabilities) = later(2_000)
         })
-        worker.execute { pump() }
+        worker.execute {
+            // Twins a state of 0.10.1 kept: their playbacks stopped, their own files deleted, never the pieces
+            // they shared with the copy kept.
+            if (dropped.isNotEmpty()) {
+                dropped.forEach { stopLive(it); subtitleDir(it).deleteRecursively(); imageFile(it).delete() }
+                save(copies)
+            }
+            pump()
+        }
         return this
     }
 
@@ -209,8 +217,17 @@ object Downloads {
     /** chose keeps the profile a server's site is on (its name when known). */
     fun chose(origin: String, profileId: String, name: String? = null) {
         val prefs = app.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-        if (prefs.getString(PROFILE + origin, null) == profileId && name == null) return
+        val was = prefs.getString(PROFILE + origin, null)
+        if (was == profileId && name == null) return
         prefs.edit().putString(PROFILE + origin, profileId).apply { if (name != null) putString(PROFILE_NAME + origin, name) }.apply()
+        // Another profile on: what waited for it (its PIN, kids mode) is tried now.
+        if (was != profileId) worker.execute {
+            val next = Queue.profileOn(copies, origin, profileId)
+            if (next != copies) {
+                save(next)
+                pump()
+            }
+        }
     }
 
     /** learnProfile asks the server which profile its site is on now. */
@@ -232,7 +249,14 @@ object Downloads {
      * too, once its own play is answered.
      */
     fun enqueue(origin: String, profileId: String, ask: Ask, subtitles: List<String>, done: (Result) -> Unit) = worker.execute {
-        done(enqueueNow(origin, profileId, ask, subtitles))
+        done(
+            try {
+                enqueueNow(origin, profileId, ask, subtitles)
+            } catch (_: IOException) {
+                // The device's storage full as the state is written.
+                Result("no-space", 0, maxOf(free(), 0))
+            },
+        )
         notifyChanged()
     }
 
@@ -247,11 +271,25 @@ object Downloads {
         // A copy of several parts is never delivered as a file: only converted.
         if (!ask.converted && copy.optInt("parts", 1) > 1) return Result("not-found")
         val etag = copy.optString("etag")
-        val have = copies.firstOrNull { it.origin == origin && it.ask == ask && it.state != StoredCopy.REFUSED && it.state != GONE && (it.facts == null || it.facts.etag == etag) }
+        val forced = copy.optJSONArray("subtitleTracks")?.let { a -> (0 until a.length()).mapNotNull { a.optJSONObject(it) } }
+            ?.filter { it.optBoolean("forced") }?.map { it.optString("id") } ?: emptyList()
+        val asked = (subtitles + forced).distinct().filter { Ids.subtitle(it) }
+        val have = copies.firstOrNull { it.origin == origin && it.state != GONE && Holders.isCopy(it, ask, etag) }
+        if (have != null && have.state == StoredCopy.REFUSED) {
+            // Asked again: tried again, with what it has (under the copy's id now).
+            update(have.id) { Holders.askedAgain(Subtitles.asking(it.copy(ask = ask), asked), profileId, asked) }
+            later(0)
+            return Result()
+        }
         if (have != null) {
             val h = have.holder(profileId)
-            if (h != null && h.visible && h.state != Holder.REFUSED) return Result()
-            update(have.id) { it.withHolder(Holder(profileId, Holder.WAITING, reports = h?.reports ?: emptyList())) }
+            if (h != null && h.visible && h.state != Holder.REFUSED) {
+                // It has it already: asked under the copy's id now, from then on.
+                Holders.heldAlready(have, profileId, ask)?.takeIf { it != have }?.let { put(it) }
+                return Result()
+            }
+            // Another profile's copy: this one's subtitles are its own, those the copy lacks fetched with its play.
+            update(have.id) { Holders.waitingFor(Subtitles.asking(it.copy(ask = ask), asked), profileId, asked) }
             later(0)
             return Result()
         }
@@ -259,13 +297,11 @@ object Downloads {
         val need = Space.need(ask, copy.optLong("size"), durationMs)
         val free = free() - reserved()
         if (need > free) return Result("no-space", need, maxOf(free, 0))
-        val forced = copy.optJSONArray("subtitleTracks")?.let { a -> (0 until a.length()).mapNotNull { a.optJSONObject(it) } }
-            ?.filter { it.optBoolean("forced") }?.map { it.optString("id") } ?: emptyList()
         val c = StoredCopy(
             id = UUID.randomUUID().toString().replace("-", ""),
-            origin = origin, ask = ask, subtitlesAsked = (subtitles + forced).distinct().filter { Ids.subtitle(it) },
+            origin = origin, ask = ask, subtitlesAsked = asked,
             title = TitleInfo.of(title, durationMs), copy = copy, state = StoredCopy.QUEUED,
-            addedAt = System.currentTimeMillis(), holders = listOf(Holder(profileId, Holder.HOLDING)), expectedBytes = need,
+            addedAt = System.currentTimeMillis(), holders = listOf(Holder(profileId, Holder.HOLDING, subtitles = asked)), expectedBytes = need,
         )
         save(copies + c)
         later(0)
@@ -277,8 +313,8 @@ object Downloads {
         val c = byId(id) ?: return@execute
         if (c.complete) return@execute
         hold(c)
-        if (c.ask.converted) stopLive(c)
-        update(id) { it.copy(pause = StoredCopy.USER, live = if (it.ask.converted) null else it.live) }
+        if (Pauses.stops(c, StoredCopy.USER)) stopLive(c)
+        update(id) { Pauses.paused(it, StoredCopy.USER) }
     }
 
     /** resume lets a paused one (by hand, or for want of space) go on. */
@@ -293,7 +329,7 @@ object Downloads {
         val c = byId(id) ?: return@execute
         val h = c.holder(profileId) ?: return@execute
         var next = if (h.reports.isEmpty()) c.copy(holders = c.holders - h) else c.withHolder(h.copy(state = Holder.REMOVED))
-        if (next.visibleHolders.isEmpty()) next = dropMedia(next)
+        if (!Holders.kept(next)) next = dropMedia(next)
         put(next)
         pump()
     }
@@ -363,7 +399,14 @@ object Downloads {
             notifyChanged()
             return
         }
-        Queue.current(copies, now)?.let { go(it) }
+        // One copy at a time: the next ones are tried only while those before them wait.
+        val tried = HashSet<String>()
+        while (true) {
+            val c = Queue.current(copies.filter { it.id !in tried }, now) ?: break
+            tried += c.id
+            go(c)
+            if (!Queue.movesOn(byId(c.id), System.currentTimeMillis())) break
+        }
         // The next try of what waits.
         Queue.nextTry(copies, System.currentTimeMillis())?.let { schedule(it - System.currentTimeMillis()) }
     }
@@ -387,7 +430,7 @@ object Downloads {
             Download.STATE_COMPLETED -> completed(key, d.bytesDownloaded)
             // Media3 has it; after the app's restart its manager starts paused, until the service runs.
             Download.STATE_QUEUED, Download.STATE_DOWNLOADING, Download.STATE_RESTARTING -> wake()
-            else -> run(c)
+            else -> fetchThenRun(c)
         }
     }
 
@@ -397,8 +440,7 @@ object Downloads {
         val api = ServerApi(c.origin)
         // The play is for a profile holding the copy (profileId), whatever profile the session is on: the one
         // whose play it was, else the first.
-        val profile = c.live?.profileId?.takeIf { p -> c.holder(p)?.visible == true }
-            ?: c.visibleHolders.firstOrNull { it.state == Holder.HOLDING }?.profileId
+        val profile = Holders.downloader(c)
         if (profile == null) {
             put(dropMedia(c))
             return
@@ -420,7 +462,16 @@ object Downloads {
             put(c.copy(live = null, state = StoredCopy.REFUSED, reason = Refusal.UNAVAILABLE, peer = false))
             return
         }
-        val key = Store.key(c.origin, answer.facts, c.ask)
+        val key = Store.keyOf(c, answer.facts, copies)
+        val twin = copies.firstOrNull { it.id != c.id && it.key == key }
+        if (twin != null) {
+            // What the server makes is another copy's here (asked otherwise, made the same): that one is this one's.
+            stop(api, answer.id)
+            if (c.key != null && c.key != key) dropMedia(c)
+            save(copies.filter { it.id != c.id }.map { if (it.id == twin.id) Holders.merged(it, c) else it })
+            later(0)
+            return
+        }
         if (c.key != null && c.key != key) {
             // The server made something else than the pieces kept (the copy changed, another cap): over again.
             c = dropMedia(c).copy(subtitles = emptyList(), subtitlesDone = false, bytes = 0)
@@ -440,15 +491,31 @@ object Downloads {
         c = c.copy(
             key = key, facts = answer.facts, live = Live(answer.id, answer.ticket, profile, nowS, got), state = StoredCopy.DOWNLOADING,
             reason = null, peer = false, tries = 0, retryAt = 0, expectedBytes = need,
-        ).withHolder(holder.copy(playbackId = answer.id, playAt = nowS))
+        ).withHolder(holder.copy(state = Holder.HOLDING, playbackId = answer.id, playAt = nowS, reason = null, peer = false, retryAt = 0))
         if (answer.title != null) c = c.copy(title = TitleInfo.of(answer.title, c.title.durationMs).let { if (it.name.isEmpty()) c.title else it })
-        if (!c.subtitlesDone && c.subtitles.isEmpty()) c = c.copy(subtitles = chosenSubtitles(c, answer))
+        if (!c.subtitlesDone) c = c.copy(subtitles = Subtitles.chosen(c, answer.subtitles, c.copy.optJSONArray("subtitleTracks")))
         put(c)
         fetchImage(c)
-        if (!c.subtitlesDone && !fetchSubtitles(c)) {
-            val tries = c.tries + 1
-            update(c.id) { it.copy(tries = tries, retryAt = System.currentTimeMillis() + Refusal.backoff(tries), reason = Refusal.BUSY) }
-            return
+        fetchThenRun(c)
+    }
+
+    // fetchThenRun fetches the copy's subtitles under its ticket, unless they're in already, then lets Media3
+    // fetch its pieces: a copy tried again after its subtitles failed fetches them again first, or it would
+    // come without them.
+    private fun fetchThenRun(c: StoredCopy) {
+        if (!c.subtitlesDone) {
+            val failed = fetchSubtitles(c)
+            if (failed != null) {
+                val now = byId(c.id) ?: return
+                if (SubtitleAnswer.of(failed.status, failed.type) == SubtitleAnswer.ENDED) {
+                    // The ticket ended (the server restarted, an operator's stop): as for the pieces.
+                    after(now, Failures.next(failed.status, failed.type, failed.detail, ticket = true, progressed = false, failures = now.failures))
+                    return
+                }
+                val tries = now.tries + 1
+                put(now.copy(tries = tries, retryAt = System.currentTimeMillis() + Refusal.backoff(tries), reason = Refusal.BUSY))
+                return
+            }
         }
         byId(c.id)?.let { run(it) }
     }
@@ -494,13 +561,20 @@ object Downloads {
                     else h.copy(state = Holder.REFUSED, reason = o.reason, peer = o.peer),
                 )
             }
+            if (!o.retry) dropUnwanted(c.id)
             return
         }
         val answer = PlayAnswer.parse(a.text, c.ask)
         val id = answer?.id ?: a.json()?.optString("id")?.takeIf { Ids.opaque(it) }
-        id?.let { stop(api, it) }
-        val stored = c.facts ?: return
+        val stored = c.facts
+        if (stored == null) {
+            id?.let { stop(api, it) }
+            return
+        }
         val verdict = answer?.let { Reuse.verdict(stored, c.ask, it.facts) }
+        // The subtitles this profile asked for that the copy hasn't got, fetched under its own ticket before its stop.
+        if (verdict == Reuse.Verdict.SAME) fetchMissing(c, h.profileId, answer)
+        id?.let { stop(api, it) }
         update(c.id) {
             it.withHolder(
                 when (verdict) {
@@ -511,57 +585,77 @@ object Downloads {
                 },
             )
         }
+        if (verdict != Reuse.Verdict.SAME) dropUnwanted(c.id)
     }
 
-    private fun chosenSubtitles(c: StoredCopy, answer: PlayAnswer): List<SubTrack> {
-        val tracks = c.copy.optJSONArray("subtitleTracks")?.let { a -> (0 until a.length()).mapNotNull { a.optJSONObject(it) } } ?: emptyList()
-        val parts = Stretches.count(c.title.durationMs)
-        return c.subtitlesAsked.mapNotNull { id ->
-            val form = answer.subtitles[id] ?: return@mapNotNull null
-            val track = tracks.firstOrNull { it.optString("id") == id } ?: JSONObject().put("id", id)
-            SubTrack(id, form, track, if (form == "picture") parts else 1)
-        }
+    // dropUnwanted deletes a copy's media once no profile holds it or waits for it: the profile left waiting for a
+    // copy another one deleted, then refused it, can't play it (its media stayed, taking room, for nobody).
+    private fun dropUnwanted(id: String) {
+        val c = byId(id) ?: return
+        if (c.state != GONE && !Holders.kept(c)) put(dropMedia(c))
     }
 
     // The chosen subtitle tracks, fetched under the ticket before the download's stop: text whole, pictures
-    // by stretches. A track the server doesn't serve (404) is left out; anything else is tried again later.
-    private fun fetchSubtitles(c: StoredCopy): Boolean {
-        val live = c.live ?: return false
+    // by stretches. A track the server doesn't serve (404 not-found) is left out. null once all are in; else the
+    // answer that stopped it (status 0: not written, the storage full), the rest tried again later.
+    private fun fetchSubtitles(c: StoredCopy): ServerApi.Answer? {
+        val live = c.live ?: return ServerApi.Answer(0)
         val api = ServerApi(c.origin)
         val dir = subtitleDir(c).apply { mkdirs() }
         var tracks = c.subtitles
         for (t in c.subtitles) {
             if (t.stored) continue
-            var kept = true
-            if (t.form == "text") {
-                val a = api.get("/stream/${live.ticket}/subtitles/${t.id}/whole", TEXT_MOST, 120_000)
-                when {
-                    a.status == 200 -> File(dir, "${t.id}.vtt").writeBytes(a.body)
-                    a.status == 404 -> kept = false
-                    else -> return false
-                }
-            } else {
-                val trackDir = File(dir, t.id).apply { mkdirs() }
-                for (part in 0 until t.parts) {
-                    val file = File(trackDir, "$part.pgs")
-                    if (file.isFile) continue
-                    val a = api.get("/stream/${live.ticket}/pictures/${t.id}/$part", PICTURES_MOST, 120_000)
-                    when {
-                        a.status == 200 -> writeAtomically(file, a.body)
-                        a.status == 404 && part == 0 -> {
-                            kept = false
-                            break
-                        }
-                        a.status == 404 -> writeAtomically(file, ByteArray(0))
-                        else -> return false
-                    }
-                }
-            }
+            val kept = fetchTrack(api, live.ticket, dir, t).let { (kept, stopped) -> stopped?.let { return it }; kept }
             tracks = tracks.map { if (it.id == t.id) it.copy(stored = kept) else it }
             update(c.id) { it.copy(subtitles = tracks) }
         }
         update(c.id) { it.copy(subtitles = tracks.filter { it.stored }, subtitlesDone = true) }
-        return true
+        return null
+    }
+
+    // fetchTrack fetches one subtitle track under a ticket: whether it's kept (false: not served), or the answer
+    // that stopped it (status 0: not written, the storage full).
+    private fun fetchTrack(api: ServerApi, ticket: String, dir: File, t: SubTrack): Pair<Boolean, ServerApi.Answer?> {
+        if (t.form == "text") {
+            val a = api.get("/stream/$ticket/subtitles/${t.id}/whole", TEXT_MOST, 120_000)
+            return when (SubtitleAnswer.of(a.status, a.type)) {
+                SubtitleAnswer.STORED -> if (written(File(dir, "${t.id}.vtt"), a.body)) true to null else false to ServerApi.Answer(0)
+                SubtitleAnswer.NOT_SERVED -> false to null
+                else -> false to a
+            }
+        }
+        val trackDir = File(dir, t.id).apply { mkdirs() }
+        for (part in 0 until t.parts) {
+            val file = File(trackDir, "$part.pgs")
+            if (file.isFile) continue
+            val a = api.get("/stream/$ticket/pictures/${t.id}/$part", PICTURES_MOST, 120_000)
+            val got = SubtitleAnswer.of(a.status, a.type)
+            if (got == SubtitleAnswer.NOT_SERVED && part == 0) return false to null
+            when (got) {
+                SubtitleAnswer.STORED -> if (!written(file, a.body)) return false to ServerApi.Answer(0)
+                // A stretch with nothing in it.
+                SubtitleAnswer.NOT_SERVED -> if (!written(file, ByteArray(0))) return false to ServerApi.Answer(0)
+                else -> return false to a
+            }
+        }
+        return true to null
+    }
+
+    // fetchMissing fetches, under a profile's own play of a copy the device has, the subtitle tracks it asked for
+    // that the copy lacks. One that fails is left out: the profile has the copy without it.
+    private fun fetchMissing(c: StoredCopy, profileId: String, answer: PlayAnswer) {
+        val missing = Subtitles.missing(c, profileId)
+        if (missing.isEmpty()) return
+        val api = ServerApi(c.origin)
+        val dir = subtitleDir(c).apply { mkdirs() }
+        val tracks = c.copy.optJSONArray("subtitleTracks")?.let { a -> (0 until a.length()).mapNotNull { a.optJSONObject(it) } } ?: emptyList()
+        val parts = Stretches.count(c.title.durationMs)
+        for (id in missing) {
+            val form = answer.subtitles[id] ?: continue
+            val t = SubTrack(id, form, tracks.firstOrNull { it.optString("id") == id } ?: JSONObject().put("id", id), if (form == "picture") parts else 1)
+            val (kept, _) = fetchTrack(api, answer.ticket, dir, t)
+            if (kept) update(c.id) { now -> if (now.subtitles.any { it.id == id }) now else now.copy(subtitles = now.subtitles + t.copy(stored = true)) }
+        }
     }
 
     private fun fetchImage(c: StoredCopy) {
@@ -569,10 +663,7 @@ object Downloads {
         val file = imageFile(c)
         if (file.isFile) return
         val a = ServerApi(c.origin).image(address)
-        if (a.status == 200 && a.body.isNotEmpty()) {
-            file.parentFile?.mkdirs()
-            writeAtomically(file, a.body)
-        }
+        if (a.status == 200 && a.body.isNotEmpty()) written(file, a.body)
     }
 
     // Media3 has every piece: the download's stop (without at: it has the copy).
@@ -588,8 +679,10 @@ object Downloads {
         val c = copies.firstOrNull { it.key == key } ?: return
         if (c.complete || c.state == GONE) return
         if (noSpace(error)) {
+            // Paused as by hand: a conversion's transcode isn't held on the server while it waits for space.
             hold(c)
-            put(c.copy(pause = StoredCopy.SPACE))
+            if (Pauses.stops(c, StoredCopy.SPACE)) stopLive(c)
+            put(Pauses.paused(c, StoredCopy.SPACE))
             spaceNotice()
             return
         }
@@ -597,14 +690,20 @@ object Downloads {
         val (type, detail) = Failures.problem(http?.responseBody)
         val live = c.live
         val progressed = live != null && stored(c) > live.fromBytes
+        after(c, Failures.next(http?.responseCode ?: 0, type, detail, live != null, progressed, c.failures))
+    }
+
+    // after does what follows a failure under the copy's ticket (Failures).
+    private fun after(c: StoredCopy, failure: Failures.Next) {
         val now = System.currentTimeMillis()
-        when (val next = Failures.next(http?.responseCode ?: 0, type, detail, live != null, progressed, c.failures)) {
+        when (val next = failure) {
             is Failures.Stopped, is Failures.GiveUp -> {
                 stopLive(c)
                 hold(c)
                 val reason = if (next is Failures.Stopped) Refusal.STOPPED else Refusal.FAILED
                 put(c.copy(live = null, state = StoredCopy.REFUSED, reason = reason, peer = false, failures = next.failures))
-                pump()
+                // The queue goes on, after what it's doing now (the copy's own try, maybe).
+                later(0)
                 return
             }
             // A ticket the server ended (a restart, a conversion let go, its 24 hours): a new play.
@@ -708,8 +807,7 @@ object Downloads {
 
     // ---- Keeping the state ----
 
-    // GONE: a copy whose media is deleted, kept for its profiles' reports still to send.
-    private const val GONE = "gone"
+    private const val GONE = StoredCopy.GONE
 
     private fun dropMedia(c: StoredCopy): StoredCopy {
         stopLive(c)
@@ -723,18 +821,20 @@ object Downloads {
 
     private fun subtitleBytes(c: StoredCopy): Long = subtitleDir(c).walkTopDown().filter { it.isFile }.sumOf { it.length() }
 
-    // What the downloads waiting or under way still need.
-    private fun reserved(except: String? = null): Long =
-        copies.filter { it.id != except && (it.state == StoredCopy.QUEUED || it.state == StoredCopy.DOWNLOADING) }
-            .sumOf { maxOf(0L, it.expectedBytes - stored(it)) }
+    // What the downloads waiting or under way still need (a new one's ask); those still to come before the one
+    // starting (its play).
+    private fun reserved(): Long = Space.reserving(copies).sumOf { maxOf(0L, it.expectedBytes - stored(it)) }
+
+    private fun reserved(starting: String): Long = Space.ahead(copies, starting).sumOf { maxOf(0L, it.expectedBytes - stored(it)) }
 
     private fun update(id: String, change: (StoredCopy) -> StoredCopy) {
         val c = byId(id) ?: return
         put(change(c))
     }
 
-    private fun put(c: StoredCopy) {
+    private fun put(c0: StoredCopy) {
         // A copy nobody holds any more, and with nothing left to report, goes.
+        val c = Holders.settled(c0)
         val drop = c.holders.isEmpty()
         save(if (drop) copies.filter { it.id != c.id } else if (copies.any { it.id == c.id }) copies.map { if (it.id == c.id) c else it } else copies + c)
     }
@@ -742,8 +842,20 @@ object Downloads {
     @Synchronized
     private fun save(list: List<StoredCopy>) {
         copies = list
-        writeAtomically(stateFile(), StoredCopy.encode(list).toByteArray())
+        try {
+            writeAtomically(stateFile(), StoredCopy.encode(list).toByteArray())
+        } catch (_: IOException) {
+            // The device's storage full: the state holds on here, and is written with the next change.
+        }
         notifyChanged()
+    }
+
+    // written writes a file whole, false when it couldn't be (the storage full): tried again later.
+    private fun written(file: File, bytes: ByteArray): Boolean = try {
+        writeAtomically(file, bytes)
+        true
+    } catch (_: IOException) {
+        false
     }
 
     private fun writeAtomically(file: File, bytes: ByteArray) {
