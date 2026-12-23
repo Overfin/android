@@ -899,6 +899,18 @@ class QueueTest {
     }
 
     @Test
+    fun aCopyResumedWhileAnotherDownloadsWaitsForIt() {
+        // a was paused by hand (its play ended), b went on meanwhile; a resumed waits for b, its ticket not made yet.
+        val resumed = copy("a", StoredCopy.DOWNLOADING, 1)
+        val running = copy("b", StoredCopy.DOWNLOADING, 2).copy(live = Live("play_b", "T", "p1", 20))
+        assertEquals("b", Queue.current(listOf(resumed, running), 10)?.id)
+        // b done, a goes on.
+        assertEquals("a", Queue.current(listOf(resumed, running.copy(state = StoredCopy.COMPLETE, live = null)), 10)?.id)
+        // Neither with its play running (the app started again): the first, as before.
+        assertEquals("a", Queue.current(listOf(resumed, running.copy(live = null)), 10)?.id)
+    }
+
+    @Test
     fun a0102CopyGoneWhileHeldIsQueuedAgain() {
         // 0.10.2 marked gone a copy the server made otherwise, then paused it for want of space: resumed, the queue
         // never took it again.

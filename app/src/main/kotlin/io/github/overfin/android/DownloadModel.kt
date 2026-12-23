@@ -759,11 +759,14 @@ object Queue {
     /**
      * current is the copy to work on now: under way and not paused, else the first asked of those waiting. A copy
      * waiting to be tried again (busy, a limit) lets the others go meanwhile: it never holds the queue up; once
-     * its time comes, it goes after the one under way.
+     * its time comes, it goes after the one under way. One with its play running goes first: one resumed while
+     * another downloads (its play ended at its pause) waits for it, rather than make its play at once and hold
+     * its ticket (a conversion's transcode) on the server while Media3 fetches the other's pieces.
      */
     fun current(copies: List<StoredCopy>, now: Long): StoredCopy? {
         val due = copies.filter { it.pause == null && it.retryAt <= now }
-        return due.firstOrNull { it.state == StoredCopy.DOWNLOADING && it.reason == null }
+        return due.firstOrNull { it.state == StoredCopy.DOWNLOADING && it.reason == null && it.live != null }
+            ?: due.firstOrNull { it.state == StoredCopy.DOWNLOADING && it.reason == null }
             ?: due.firstOrNull { it.state == StoredCopy.DOWNLOADING }
             ?: due.filter { it.state == StoredCopy.QUEUED }.minByOrNull { it.addedAt }
     }
