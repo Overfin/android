@@ -417,17 +417,24 @@ object Downloads {
     private fun go(c: StoredCopy) {
         val live = c.live
         val nowS = System.currentTimeMillis() / 1000
+        val d = c.key?.let {
+            try {
+                manager.downloadIndex.getDownload(it)
+            } catch (_: IOException) {
+                null
+            }
+        }
+        if (d?.state == Download.STATE_COMPLETED && c.subtitlesDone) {
+            // All here already, its ticket ended meanwhile or not: no new play (a conversion's would start over).
+            completed(d.request.id, d.bytesDownloaded)
+            return
+        }
         if (live == null || nowS - live.playAt > TICKET_FOR) {
             if (live != null) stopLive(c)
             start(c)
             return
         }
         val key = c.key ?: return start(c)
-        val d = try {
-            manager.downloadIndex.getDownload(key)
-        } catch (_: IOException) {
-            null
-        }
         when (d?.state) {
             Download.STATE_COMPLETED -> completed(key, d.bytesDownloaded)
             // Media3 has it; after the app's restart its manager starts paused, until the service runs.
@@ -464,8 +471,8 @@ object Downloads {
             put(c.copy(live = null, state = StoredCopy.REFUSED, reason = Refusal.UNAVAILABLE, peer = false))
             return
         }
-        val key = Store.keyOf(c, answer.facts, copies)
-        val twin = copies.firstOrNull { it.id != c.id && it.key == key }
+        val key = Store.keyOf(c, answer.facts, answer.id, copies)
+        val twin = Store.twin(c, answer.facts, copies)
         if (twin != null) {
             // What the server makes is another copy's here (asked otherwise, made the same): that one is this one's.
             stop(api, answer.id)
@@ -474,14 +481,16 @@ object Downloads {
             later(0)
             return
         }
+        // What it has of the same copy, before a conversion's pieces are dropped: their space is free again then.
+        val got = if (c.facts == answer.facts) stored(c) else 0L
         if (c.key != null && c.key != key) {
-            // The server made something else than the pieces kept (the copy changed, another cap): over again,
-            // queued as a new one (not gone: paused for want of space below, it's resumed and goes on).
+            // The server made something else than the pieces kept (the copy changed, another cap, a second
+            // conversion): over again, queued as a new one (not gone: paused for want of space below, it's resumed
+            // and goes on).
             c = dropMedia(c).copy(state = StoredCopy.QUEUED, subtitles = emptyList(), subtitlesDone = false, bytes = 0)
         }
         // The space it needs, now its cap is known; what it has already counts.
         val need = Space.need(c.ask, c.copy.optLong("size"), c.title.durationMs, answer.facts.maxBitrateKbps)
-        val got = if (c.key == key) stored(c) else 0L
         if (need - got > free() - reserved(c.id)) {
             stop(api, answer.id)
             hold(c)

@@ -216,7 +216,8 @@ data class Holder(
 }
 
 /** Live is a download under way: its playback, its ticket (never logged), the profile that made it, and when. */
-// fromBytes: what the device had of the copy when the play was made, to tell whether pieces came under its ticket.
+// fromBytes: what the device had of the copy when the play was made, to tell whether the play brings it further (a
+// conversion starts over: what the one before it had brought).
 data class Live(val playbackId: String, val ticket: String, val profileId: String, val playAt: Long, val fromBytes: Long = 0) {
     fun toJson(): JSONObject = JSONObject().put("playbackId", playbackId).put("ticket", ticket).put("profileId", profileId).put("playAt", playAt)
         .put("fromBytes", fromBytes)
@@ -401,26 +402,35 @@ object Store {
 
     /**
      * key is the stored copy's key: its server, the copy's etag and the delivery the server made (the answer's
-     * method, protocol, audio and bitrate cap, the height asked: the answer doesn't say it). A new play past 24
-     * hours, a restart or a pause gives new addresses for the same pieces, never a new key; an answer whose facts
-     * differ does.
+     * method, protocol, audio and bitrate cap, the height asked: the answer doesn't say it), then what sets it apart
+     * (keyOf). An answer whose facts differ gives another key.
      */
-    fun key(origin: String, facts: Facts, ask: Ask, titleId: String? = null): String {
-        val text = (listOf(origin, facts.etag, facts.method, facts.protocol, facts.audioTrack ?: "", effectiveCap(ask, facts)?.toString() ?: "", ask.maxHeight?.toString() ?: "") + listOfNotNull(titleId))
+    fun key(origin: String, facts: Facts, ask: Ask, vararg apart: String): String {
+        val text = (listOf(origin, facts.etag, facts.method, facts.protocol, facts.audioTrack ?: "", effectiveCap(ask, facts)?.toString() ?: "", ask.maxHeight?.toString() ?: "") + apart)
             .joinToString("\n")
         val hash = MessageDigest.getInstance("SHA-256").digest(text.toByteArray())
         return hash.take(16).joinToString("") { "%02x".format(it) }
     }
 
     /**
-     * keyOf is the key of copy c's pieces, made as facts say: key, unless another title's copy here has that key (one
+     * keyOf is the key of copy c's pieces, made as facts say by the play playbackId. A conversion's is that play's
+     * alone: a second conversion need not give the same bytes, so a new play (past 24 hours, after a restart or a
+     * pause) starts over, and pieces of two are never mixed (OMLP playing 6). A file's stays the same from one play
+     * to the next, and it goes on where it was: key, unless another title's copy here has that key (one
      * file in two titles, one etag): then one of this title's own, kept from then on. Else the two were one copy,
      * the second title's profiles that copy's, and their title showed nothing. Copies of their own keep their key.
      */
-    fun keyOf(c: StoredCopy, facts: Facts, copies: List<StoredCopy>): String {
+    fun keyOf(c: StoredCopy, facts: Facts, playbackId: String, copies: List<StoredCopy>): String {
+        if (facts.hls) return key(c.origin, facts, c.ask, c.ask.titleId, playbackId)
         val base = key(c.origin, facts, c.ask)
         val own = key(c.origin, facts, c.ask, c.ask.titleId)
         return if (c.key == own || copies.any { it.id != c.id && it.key == base && it.ask.titleId != c.ask.titleId }) own else base
+    }
+
+    /** twin is the title's other copy here that's the same as c made as facts say, whichever play made it; null when there's none. */
+    fun twin(c: StoredCopy, facts: Facts, copies: List<StoredCopy>): StoredCopy? {
+        val base = key(c.origin, facts, c.ask)
+        return copies.firstOrNull { it.id != c.id && it.key != null && it.facts != null && it.ask.titleId == c.ask.titleId && key(it.origin, it.facts, it.ask) == base }
     }
 
     fun uri(key: String, piece: String) = "$SCHEME://$key/$piece"
@@ -544,7 +554,8 @@ object Failures {
 /**
  * Pauses says what a copy paused keeps: paused by hand, nothing (its ticket counted among the account's downloads
  * at once, on every device; decided 2026-12-22); for want of space, a file its ticket, a conversion nothing (its
- * transcode freed). Resuming one with no ticket makes a new play, on the pieces already stored.
+ * transcode freed). Resuming one with no ticket makes a new play: a file goes on from the pieces already
+ * stored, a conversion starts over (Store.keyOf).
  */
 object Pauses {
     /** stops says whether pausing c for why stops its playback on the server first. */

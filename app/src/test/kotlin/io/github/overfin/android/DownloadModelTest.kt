@@ -78,7 +78,7 @@ class DownloadModelTest {
     fun piecesAreKeyedByWhatTheyAreNotWhereTheyCameFrom() {
         val key = Store.key(origin, facts, conversion)
         assertTrue(Regex("^[0-9a-f]{32}$").matches(key))
-        // A new play (another ticket, another playback) gives the same facts: the same key.
+        // The same facts: the same key.
         assertEquals(key, Store.key(origin, facts.copy(), conversion))
         // Anything the server made otherwise starts over.
         assertNotEquals(key, Store.key(origin, facts.copy(etag = "etag2"), conversion))
@@ -796,22 +796,55 @@ class QueueTest {
         // Keyed the same, Teen's was merged into Sintel's, and Tears of Steel showed nothing.
         val facts = Facts("e", "direct", "file", null, null)
         val sintel = copy("a", StoredCopy.COMPLETE, 1).copy(ask = Ask("t_sintel", "v1", Ask.FILE))
-        val withKey = sintel.copy(key = Store.keyOf(sintel, facts, emptyList()), facts = facts)
+        val withKey = sintel.copy(key = Store.keyOf(sintel, facts, "play_1", emptyList()), facts = facts)
         // Keys as before for a copy of its own: what the device has stays as it is.
         assertEquals(Store.key("https://media.example.org", facts, sintel.ask), withKey.key)
         val tears = copy("b", StoredCopy.QUEUED, 2, holders = listOf(Holder("teen", Holder.HOLDING))).copy(ask = Ask("t_tears", "v2", Ask.FILE))
-        val tearsKey = Store.keyOf(tears, facts, listOf(withKey, tears))
+        val tearsKey = Store.keyOf(tears, facts, "play_1", listOf(withKey, tears))
         assertNotEquals(withKey.key, tearsKey)
         // Its next play keeps its key, whether or not Sintel's is still here.
         val keyed = tears.copy(key = tearsKey, facts = facts)
-        assertEquals(tearsKey, Store.keyOf(keyed, facts, listOf(withKey, keyed)))
-        assertEquals(tearsKey, Store.keyOf(keyed, facts, listOf(keyed)))
+        assertEquals(tearsKey, Store.keyOf(keyed, facts, "play_1", listOf(withKey, keyed)))
+        assertEquals(tearsKey, Store.keyOf(keyed, facts, "play_1", listOf(keyed)))
         // The same title asked otherwise and made the same is still that copy (merged).
         val again = copy("c", StoredCopy.QUEUED, 3).copy(ask = Ask("t_sintel", "v1", Ask.FILE, audioTrack = "a1"))
-        assertEquals(withKey.key, Store.keyOf(again, facts, listOf(withKey, keyed, again)))
+        assertEquals(withKey.key, Store.keyOf(again, facts, "play_1", listOf(withKey, keyed, again)))
         // And another ask of Tears of Steel is Teen's copy's.
         val tears2 = copy("d", StoredCopy.QUEUED, 4).copy(ask = Ask("t_tears", "v2", Ask.FILE, audioTrack = "a1"))
-        assertEquals(tearsKey, Store.keyOf(tears2, facts, listOf(withKey, keyed, tears2)))
+        assertEquals(tearsKey, Store.keyOf(tears2, facts, "play_1", listOf(withKey, keyed, tears2)))
+    }
+
+    @Test
+    fun aSecondConversionStartsOver() {
+        val conversion = Ask("t_sintel", "v1", Ask.TRANSCODE, maxHeight = 1080, maxBitrateKbps = 8000)
+        val facts = Facts("etag1", "transcode", "hls", "a1", 8000)
+        // A second conversion need not give the same bytes: its pieces never join the first one's.
+        val c = copy("a", StoredCopy.DOWNLOADING, 1).copy(ask = conversion)
+        val first = c.copy(key = Store.keyOf(c, facts, "play_1", listOf(c)), facts = facts)
+        assertNotEquals(first.key, Store.keyOf(first, facts, "play_2", listOf(first)))
+        assertEquals(first.key, Store.keyOf(first, facts, "play_1", listOf(first)))
+        // A file goes on where it was.
+        val direct = Facts("etag1", "direct", "file", null, null)
+        val f = copy("b", StoredCopy.DOWNLOADING, 2)
+        val kept = f.copy(key = Store.keyOf(f, direct, "play_1", listOf(f)), facts = direct)
+        assertEquals(kept.key, Store.keyOf(kept, direct, "play_2", listOf(kept)))
+    }
+
+    @Test
+    fun aConversionMadeTheSameIsStillOneCopy() {
+        val conversion = Ask("t_sintel", "v1", Ask.TRANSCODE, maxHeight = 1080, maxBitrateKbps = 8000)
+        val facts = Facts("etag1", "transcode", "hls", "a1", 8000)
+        // Keyed by their plays, two asks the server makes the same are found by what they are.
+        val c = copy("a", StoredCopy.COMPLETE, 1).copy(ask = conversion)
+        val held = c.copy(key = Store.keyOf(c, facts, "play_1", listOf(c)), facts = facts)
+        val again = copy("b", StoredCopy.QUEUED, 2).copy(ask = conversion)
+        assertEquals("a", Store.twin(again, facts, listOf(held, again))?.id)
+        // One kept by an earlier version, keyed without its play, too.
+        assertEquals("a", Store.twin(again, facts, listOf(held.copy(key = Store.key(held.origin, facts, conversion)), again))?.id)
+        // Not itself, nor another title's, nor one made otherwise.
+        assertNull(Store.twin(held, facts, listOf(held)))
+        assertNull(Store.twin(again.copy(ask = conversion.copy(titleId = "t_other")), facts, listOf(held, again)))
+        assertNull(Store.twin(again, facts.copy(audioTrack = "a2"), listOf(held, again)))
     }
 
     @Test
